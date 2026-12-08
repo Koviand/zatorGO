@@ -97,6 +97,10 @@ func (a *App) ApplyZapretRuntime() (fwHook string, err error) {
 	if a.migratePackageA(cfg) {
 		dirty = true
 	}
+	if cfg.GetDefault("QNUM", "") == "" {
+		_ = cfg.Set("QNUM", "300")
+		dirty = true
+	}
 	gvLua := filepath.ToSlash(filepath.Join(a.Paths.LuaDir, "googlevideo-collect.lua"))
 	if ok, e := cfg.EnsureLuaInit(gvLua); e == nil && ok {
 		dirty = true

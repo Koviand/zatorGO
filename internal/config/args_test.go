@@ -62,7 +62,7 @@ func TestWriteNfqws2Args(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := string(b)
-	if !strings.HasPrefix(got, "--qnum=200\n") || !strings.Contains(got, "--filter-tcp=80\n") {
+	if !strings.HasPrefix(got, "--qnum=300\n") || !strings.Contains(got, "--filter-tcp=80\n") {
 		t.Fatalf("%q", got)
 	}
 }

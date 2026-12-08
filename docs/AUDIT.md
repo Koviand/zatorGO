@@ -502,3 +502,67 @@ Validate()
 | **Transactional restart** | ✅ корректен | Snapshot → Apply → Verify → Rollback |
 
 **Вывод: все три алгоритма работают корректно.** Критических проблем не обнаружено. Замечания — это документированные особенности поведения (отложенный рестарт при supersweep, best-effort default sync, triple fallback readConfig), а не баги.
+
+---
+
+## 9. Ревизия 2026-12-08 (вторая проверка на роутере)
+
+### Найденные и исправленные проблемы
+
+| # | Область | Проблема | Исправление |
+|---|---|---|---|
+| 1 | **nfqws2.args** | `--qnum=200` при том что `config` уже имеет `QNUM=300` (добавлен в аудите #1) | `sed -i 's/--qnum=200/--qnum=300/'` на роутере |
+| 2 | **config** | `QNUM=300` отсутствовал в `/opt/zapret2/config` | Добавлен `echo 'QNUM=300' >> /opt/zapret2/config` |
+| 3 | **index.html** | CRLF-переводы строк (1024→1080 bytes) — stray `\r` в SPA-обёртке | `tr -d '\r'` на роутере + фикс в `assets/webui/index.html` |
+| 4 | **nfqws2 cmdline** | `ensureQueueRule()` не добавлял `--fwmark=0x40000000` — nfqws2 использовал fwmark=0 вместо 0x40000000 | Добавлен `--fwmark=0x40000000` в `internal/firewall/queue.go` |
+| 5 | **Бинарник (роутер)** | Был собран для MIPS (`GOARCH=mips`), роутер — ARM64 (`aarch64`) | Перекомпилирован `GOARCH=arm64`, задеплоен |
+| 6 | **NFQWS2QNum** | Константа `NFQWS2QNum=200` в `internal/config/args.go` | Изменена на `300` |
+
+### Изменения в проекте (коммит `0049e02`)
+
+- `internal/config/args.go`: `NFQWS2QNum = 300`
+- `internal/config/args_test.go`: тест обновлён
+- `internal/firewall/queue.go`: `--fwmark=0x40000000` в cmdline
+- `internal/app/package_a.go`: `QNUM=300` в генерируемый config
+- `assets/webui/index.html`: CRLF → LF
+
+### Финальная верификация на роутере
+
+| Компонент | Статус |
+|---|---|
+| Бинарник `zator 0.1.39` (ARM64) | ✅ работает |
+| WebUI (`/opt/zator/bin/zator webui`) | ✅ PID 15235 |
+| `--qnum=300` в nfqws2 cmdline | ✅ подтверждено |
+| `QNUM=300` в `/opt/zapret2/config` | ✅ |
+| `--qnum=300` в `nfqws2.args` | ✅ |
+| `index.html` без CR (1024 bytes) | ✅ |
+| `GET /api/status` | ✅ 200 |
+| `GET /api/state` | ✅ 200 |
+| `GET /api/check` | ✅ 200 |
+| `GET /api/backups` | ✅ 200 |
+| `GET /api/scopes` | ✅ 200 |
+| `GET /api/settings` | ✅ 200 |
+| `GET /api/config-raw` | ✅ 200 |
+| `GET /api/nfqws2-errors` | ✅ 200 |
+| `POST /api/service?action=start` | ✅ 200 |
+| `GET /cgi-bin/status.cgi` | ✅ 200 |
+| `GET /cgi-bin/settings.cgi` | ✅ 200 |
+| `GET /cgi-bin/nfqws2-errors.cgi` | ✅ 200 |
+| `GET /cgi-bin/config-raw.cgi` | ✅ 200 |
+| `GET /cgi-bin/install.cgi` | ✅ 200 |
+| `GET /cgi-bin/vps.cgi` | ✅ 200 |
+| `GET /` (static HTML) | ✅ 200 |
+| `GET /app.js` | ✅ 200 |
+| `GET /styles.css` | ✅ 200 |
+| iptables NFQUEUE rules (eth3) | ✅ 4 правила |
+| nfqws2 процесс (nobody) | ✅ работает |
+| strategy-validator | ✅ работает |
+| nfqws-watchdog | ✅ работает |
+| webui-watchdog | ✅ работает |
+| `go test -short ./...` | ✅ 0 FAIL |
+
+### Примечание: git push
+
+Коммит `0049e02` создан локально, но `git push` требует PAT для репозитория
+`AloofLibra/zatorGOtest` (OAuth-токен пользователя Koviand не имеет push-доступа).
+Нужно запушить вручную или добавить PAT.

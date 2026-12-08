@@ -15,7 +15,7 @@ var (
 )
 
 // DefaultQNum — номер NFQUEUE, если в конфиге нет QNUM.
-const DefaultQNum = "200"
+const DefaultQNum = "300"
 
 // argsShellMeta — символы, недопустимые в argv nfqws2 @file (ломают shell-quoting config).
 const argsShellMeta = "\n\r\"'`$;\\|&<>()"
