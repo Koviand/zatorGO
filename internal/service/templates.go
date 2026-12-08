@@ -302,7 +302,7 @@ func (m *manager) templateData(u Unit) TemplateData {
 		d.FWHook = ""
 	case UnitWebUI:
 		d.Description = "zator Web UI"
-		d.Command = []string{slash(m.cfg.ZatorBin), "webui"}
+		d.Command = []string{slash(m.cfg.ZatorBin), "webui", "-host", "127.0.0.1"}
 		d.Start = 95
 		d.FWHook = "" // межсетевой экран относится только к zapret2
 	}
