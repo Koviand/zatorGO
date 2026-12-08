@@ -2,7 +2,7 @@ package webapi
 
 import (
 	"context"
-	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -10,58 +10,11 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/AloofLibra/zator/internal/config"
 	"github.com/AloofLibra/zator/internal/deploy"
 	"github.com/AloofLibra/zator/internal/fsutil"
 	"github.com/AloofLibra/zator/internal/service"
 )
-
-// validateConfigRawShellSafety отклоняет очевидный shell breakout в zapret2/config
-// (source'ится shell-скриптами). Не парсер shell — практичный фильтр.
-func validateConfigRawShellSafety(content string) error {
-	for _, line := range strings.Split(content, "\n") {
-		trim := strings.TrimSpace(line)
-		if trim == "" || strings.HasPrefix(trim, "#") {
-			continue
-		}
-		if strings.Contains(trim, "$(") || strings.Contains(trim, "`") {
-			return fmt.Errorf("запрещены подстановки $(...) и backtick в config")
-		}
-		if hasUnquotedShellMeta(trim) {
-			return fmt.Errorf("опасные shell-метасимволы (;|&) вне кавычек")
-		}
-	}
-	return nil
-}
-
-func hasUnquotedShellMeta(line string) bool {
-	inDQ, inSQ, esc := false, false, false
-	for _, r := range line {
-		if esc {
-			esc = false
-			continue
-		}
-		if r == '\\' && inDQ {
-			esc = true
-			continue
-		}
-		if r == '"' && !inSQ {
-			inDQ = !inDQ
-			continue
-		}
-		if r == '\'' && !inDQ {
-			inSQ = !inSQ
-			continue
-		}
-		if inDQ || inSQ {
-			continue
-		}
-		switch r {
-		case ';', '|', '&', '\n', '\r':
-			return true
-		}
-	}
-	return false
-}
 
 const (
 	maxConfigRawBytes = 2 << 20 // 2 MiB
@@ -105,7 +58,7 @@ func (s *Server) postConfigRaw(r *http.Request, p params) (map[string]any, error
 	if !strings.Contains(content, "NFQWS2_OPT") {
 		return nil, errf(http.StatusBadRequest, "В конфиге нет NFQWS2_OPT — отказ в записи")
 	}
-	if err := validateConfigRawShellSafety(content); err != nil {
+	if err := config.ValidateSourceSafe(content); err != nil {
 		return nil, errf(http.StatusBadRequest, err.Error())
 	}
 	path := s.paths.ZapretConfig
@@ -113,6 +66,10 @@ func (s *Server) postConfigRaw(r *http.Request, p params) (map[string]any, error
 	defer s.cfgMu.Unlock()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
+	}
+	// Снимок для отката «Вручную» (Manual) — до замены рабочего config.
+	if prev, err := os.ReadFile(path); err == nil && len(prev) > 0 {
+		_ = fsutil.AtomicWriteFile(path+".bak", prev, 0o644)
 	}
 	if err := fsutil.AtomicWriteFile(path, []byte(content), 0o644); err != nil {
 		return nil, err
@@ -129,12 +86,9 @@ func (s *Server) nfqws2ErrorsGet() map[string]any {
 	}
 	out := map[string]any{"available": false, "path": "", "content": "", "lines": 0}
 	for _, p := range candidates {
-		data, err := os.ReadFile(p)
+		data, err := readFileTail(p, maxErrLogBytes)
 		if err != nil {
 			continue
-		}
-		if len(data) > maxErrLogBytes {
-			data = data[len(data)-maxErrLogBytes:]
 		}
 		text := string(data)
 		n := 0
@@ -152,15 +106,45 @@ func (s *Server) nfqws2ErrorsGet() map[string]any {
 	return out
 }
 
+// readFileTail читает не больше max байт с конца файла (без полного ReadFile).
+func readFileTail(path string, max int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	size := st.Size()
+	if size <= 0 {
+		return nil, nil
+	}
+	start := int64(0)
+	if size > max {
+		start = size - max
+	}
+	if _, err := f.Seek(start, 0); err != nil {
+		return nil, err
+	}
+	buf := make([]byte, size-start)
+	n, err := f.Read(buf)
+	if err != nil && err != io.EOF {
+		return nil, err
+	}
+	return buf[:n], nil
+}
+
 func (s *Server) postUpdateApply(r *http.Request, _ params) (map[string]any, error) {
 	out := map[string]any{"ok": true, "up_to_date": false, "installed": 0, "restart_required": false}
-	// Package C: product-backup до Apply (best-effort).
+	// Package C: product-backup до Apply (fail-closed — иначе откат на устаревший архив).
 	if s.app != nil {
-		if info, err := s.app.CreatePreUpdateBackup(); err == nil {
-			out["pre_update_backup"] = info.Name
-		} else {
-			out["pre_update_backup_warning"] = err.Error()
+		info, err := s.app.CreatePreUpdateBackup()
+		if err != nil {
+			return nil, errf(http.StatusInternalServerError, "pre-update backup обязателен: "+err.Error())
 		}
+		out["pre_update_backup"] = info.Name
 	}
 	u := deploy.New(s.paths)
 	off := deploy.ResolveOfflineBundle(os.Getenv)
@@ -172,12 +156,22 @@ func (s *Server) postUpdateApply(r *http.Request, _ params) (map[string]any, err
 		upToDate  bool
 		err       error
 	)
+	rollbackOnApplyFail := func(msg string) (map[string]any, error) {
+		if s.app != nil {
+			if rerr := s.app.RollbackPreUpdateBackup(); rerr != nil {
+				msg = msg + "; rollback: " + rerr.Error()
+			} else {
+				msg = msg + "; выполнен откат из pre-update backup"
+			}
+		}
+		return nil, errf(http.StatusBadGateway, msg)
+	}
 	if off.Offline && off.Bundle != nil {
 		out["offline"] = true
 		out["offline_reason"] = off.Reason
 		ar, aerr := u.ApplyBundle(*off.Bundle, "")
 		if aerr != nil {
-			return nil, errf(http.StatusBadGateway, "Офлайн-обновление не удалось: "+aerr.Error())
+			return rollbackOnApplyFail("Офлайн-обновление не удалось: " + aerr.Error())
 		}
 		if ar != nil {
 			installed = ar.Installed
@@ -191,7 +185,7 @@ func (s *Server) postUpdateApply(r *http.Request, _ params) (map[string]any, err
 		rep, rerr := u.Run(ctx, deploy.RunOptions{Variant: deploy.VariantFull})
 		err = rerr
 		if err != nil {
-			return nil, errf(http.StatusBadGateway, "Обновление не удалось: "+err.Error())
+			return rollbackOnApplyFail("Обновление не удалось: " + err.Error())
 		}
 		if rep != nil {
 			upToDate = rep.UpToDate

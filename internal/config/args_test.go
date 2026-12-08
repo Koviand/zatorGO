@@ -19,7 +19,7 @@ NFQWS2_OPT="
 "
 `)
 	args := c.BuildNfqws2Args()
-	if len(args) < 4 || args[0] != "--qnum=210" {
+	if len(args) < 4 || args[0] != "--fwmark=0x40000000" || args[1] != "--qnum=210" {
 		t.Fatalf("%v", args)
 	}
 	joined := strings.Join(args, "\n")
@@ -62,7 +62,7 @@ func TestWriteNfqws2Args(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := string(b)
-	if !strings.HasPrefix(got, "--qnum=300\n") || !strings.Contains(got, "--filter-tcp=80\n") {
+	if !strings.HasPrefix(got, "--fwmark=0x40000000\n--qnum=300\n") || !strings.Contains(got, "--filter-tcp=80\n") {
 		t.Fatalf("%q", got)
 	}
 }

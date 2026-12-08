@@ -11,13 +11,17 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/AloofLibra/zator"
 	"github.com/AloofLibra/zator/internal/app"
+	"github.com/AloofLibra/zator/internal/config"
 	"github.com/AloofLibra/zator/internal/deploy"
+	"github.com/AloofLibra/zator/internal/service"
 	"github.com/AloofLibra/zator/internal/webapi"
 )
 
@@ -116,14 +120,27 @@ func cmdInstall(args []string, stdout, stderr io.Writer) int {
 	withZapret := fs.Bool("zapret", true, "скачать и установить zapret2")
 	zapretVer := fs.String("zapret-version", "", "версия zapret2 (пусто = latest с GitHub)")
 	skipService := fs.Bool("skip-service", false, "не ставить systemd/procd службу")
-	password := fs.String("password", "", "пароль Web UI (неинтерактивно)")
-	noAuth := fs.Bool("no-auth", false, "сознательно отключить проверку доступа")
+	password := fs.String("password", "", "пароль Web UI (неинтерактивно; виден в ps — лучше ZATOR_PASSWORD)")
+	noAuth := fs.Bool("no-auth", false, "сознательно отключить проверку доступа (нужен -host или -listen-all)")
+	hostAck := fs.String("host", "", "при -no-auth: явный bind-хост (напр. 127.0.0.1) как подтверждение риска")
+	listenAll := fs.Bool("listen-all", false, "при -no-auth: явное согласие слушать все интерфейсы")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if *password != "" && *noAuth {
-		fmt.Fprintln(stderr, "нельзя одновременно -password и -no-auth")
+	passFlag := strings.TrimSpace(*password)
+	if passFlag == "" {
+		passFlag = strings.TrimSpace(os.Getenv("ZATOR_PASSWORD"))
+	}
+	if passFlag != "" && *noAuth {
+		fmt.Fprintln(stderr, "нельзя одновременно -password/ZATOR_PASSWORD и -no-auth")
 		return 2
+	}
+	if *noAuth && strings.TrimSpace(*hostAck) == "" && !*listenAll {
+		fmt.Fprintln(stderr, "-no-auth требует -host 127.0.0.1 (или другой) либо явный -listen-all")
+		return 2
+	}
+	if *password != "" {
+		fmt.Fprintln(stderr, "предупреждение: -password виден в списке процессов (ps); предпочтительнее ZATOR_PASSWORD")
 	}
 	a, err := app.Load()
 	if err != nil {
@@ -146,21 +163,26 @@ func cmdInstall(args []string, stdout, stderr io.Writer) int {
 	switch {
 	case *noAuth:
 		a.DisableAuthExplicitly()
-		fmt.Fprintln(stderr, "внимание: проверка доступа отключена (-no-auth); Web UI открыт всей сети")
-	case *password != "":
-		if err := a.SetPassword(*password); err != nil {
+		if *listenAll || strings.TrimSpace(*hostAck) == "" || strings.TrimSpace(*hostAck) == "0.0.0.0" {
+			fmt.Fprintln(stderr, "внимание: проверка доступа отключена (-no-auth); для bind-all укажите zator webui -listen-all")
+		} else {
+			fmt.Fprintf(stderr, "внимание: проверка доступа отключена (-no-auth); при запуске укажите -host %s\n", strings.TrimSpace(*hostAck))
+		}
+	case passFlag != "":
+		if err := a.SetPassword(passFlag); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
 	case a.Config.HasPassword():
 		// Повторный install / refresh ассетов (в т.ч. из update) — сохраняем auth.
-	case a.Installed() && !a.Config.AuthEnabled:
-		// Ранее сознательно -no-auth / auth disable — не навязываем пароль при refresh.
+	case a.ConfigExists() && !a.Config.AuthEnabled:
+		// Сознательный -no-auth / auth disable в существующем zator.json.
+		// Наличие только bin/zator без конфига сюда не попадает — пароль обязателен.
 	default:
 		pass, err := promptPassword(stderr, "Пароль Web UI: ", "Повтор пароля: ")
 		if err != nil {
 			fmt.Fprintln(stderr, err)
-			fmt.Fprintln(stderr, "подсказка: zator install -password '…' или zator install -no-auth")
+			fmt.Fprintln(stderr, "подсказка: zator install -password '…' / ZATOR_PASSWORD=… или zator install -no-auth -listen-all")
 			return 1
 		}
 		if err := a.SetPassword(pass); err != nil {
@@ -236,6 +258,7 @@ func cmdUpdate(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	force := fs.Bool("force", false, "скачать релиз даже если версия совпадает")
+	strategies := fs.Bool("strategies", false, "обновить подписанный каталог стратегий (strategies-extra.tsv)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -249,11 +272,15 @@ func cmdUpdate(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "zator не установлен в %s — сначала: zator install\n", a.Paths.ZatorRoot)
 		return 1
 	}
-	if info, err := a.CreatePreUpdateBackup(); err != nil {
-		fmt.Fprintf(stderr, "предупреждение: pre-update backup: %v\n", err)
-	} else {
-		fmt.Fprintf(stdout, "pre-update backup: %s\n", info.Name)
+	if *strategies {
+		return cmdUpdateStrategies(a, stdout, stderr)
 	}
+	info, err := a.CreatePreUpdateBackup()
+	if err != nil {
+		fmt.Fprintf(stderr, "pre-update backup обязателен: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "pre-update backup: %s\n", info.Name)
 	// Сначала локальные встроенные ресурсы, затем (если онлайн) релизный tar/бинарник.
 	if err := a.Update(); err != nil {
 		fmt.Fprintf(stderr, "обновление ресурсов не удалось: %v\n", err)
@@ -263,29 +290,32 @@ func cmdUpdate(args []string, stdout, stderr io.Writer) int {
 
 	u := deploy.New(a.Paths)
 	off := deploy.ResolveOfflineBundle(os.Getenv)
+	rollbackApply := func(cause error) int {
+		fmt.Fprintf(stderr, "%v\n", cause)
+		if rerr := a.RollbackPreUpdateBackup(); rerr != nil {
+			fmt.Fprintf(stderr, "rollback: %v\n", rerr)
+		} else {
+			fmt.Fprintln(stdout, "выполнен откат из pre-update backup")
+		}
+		return 1
+	}
 	if off.Offline {
 		if off.Bundle == nil {
-			fmt.Fprintln(stdout, "офлайн-режим: бандл не найден (ZATOR_BUNDLE_DIR / vendor+zator-*.tar.gz)")
+			fmt.Fprintln(stdout, "офлайн-режим: бандл не найден (задайте ZATOR_BUNDLE_DIR или положите vendor/+zator-*.tar.gz в cwd при Z2R_OFFLINE=1)")
 			return 0
 		}
 		fmt.Fprintf(stdout, "офлайн-бандл: %s\n", off.Bundle.Tarball)
 		ar, err := u.ApplyBundle(*off.Bundle, "")
 		if err != nil {
-			fmt.Fprintf(stderr, "офлайн ApplyBundle: %v\n", err)
-			return 1
+			return rollbackApply(fmt.Errorf("офлайн ApplyBundle: %w", err))
 		}
 		if ar != nil {
 			fmt.Fprintf(stdout, "офлайн: установлено файлов %d\n", ar.Installed)
 		}
 		if err := a.VerifyAfterUpdate(); err != nil {
-			fmt.Fprintf(stderr, "post-update verify: %v\n", err)
-			if rerr := a.RollbackPreUpdateBackup(); rerr != nil {
-				fmt.Fprintf(stderr, "rollback: %v\n", rerr)
-			} else {
-				fmt.Fprintln(stdout, "выполнен откат из pre-update backup")
-			}
-			return 1
+			return rollbackApply(fmt.Errorf("post-update verify: %w", err))
 		}
+		postUpdateRestartServices(a, stdout, stderr)
 		return 0
 	}
 	rep, err := u.Run(context.Background(), deploy.RunOptions{
@@ -293,8 +323,7 @@ func cmdUpdate(args []string, stdout, stderr io.Writer) int {
 		Force:   *force,
 	})
 	if err != nil {
-		fmt.Fprintf(stderr, "проверка/применение релиза: %v\n", err)
-		return 1
+		return rollbackApply(fmt.Errorf("проверка/применение релиза: %w", err))
 	}
 	if rep != nil && rep.UpToDate {
 		fmt.Fprintln(stdout, "релизы: уже актуальная версия (для принудительного скачивания: zator update -force)")
@@ -307,15 +336,75 @@ func cmdUpdate(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintln(stdout)
 		if err := a.VerifyAfterUpdate(); err != nil {
-			fmt.Fprintf(stderr, "post-update verify: %v\n", err)
-			if rerr := a.RollbackPreUpdateBackup(); rerr != nil {
-				fmt.Fprintf(stderr, "rollback: %v\n", rerr)
-			} else {
-				fmt.Fprintln(stdout, "выполнен откат из pre-update backup")
-			}
-			return 1
+			return rollbackApply(fmt.Errorf("post-update verify: %w", err))
 		}
 		fmt.Fprintln(stdout, "post-update verify: ok")
+		postUpdateRestartServices(a, stdout, stderr)
+	}
+	return 0
+}
+
+// postUpdateRestartServices — как Web schedulePostUpdateRestarts: args + рестарт zapret2/webui.
+func postUpdateRestartServices(a *app.App, stdout, stderr io.Writer) {
+	if _, err := a.PrepareZapretRuntime(); err != nil {
+		fmt.Fprintf(stderr, "предупреждение: prepare после update: %v\n", err)
+	}
+	mgr, err := service.New(service.Config{
+		Paths:    a.Paths,
+		Platform: a.Platform,
+		ZatorBin: filepath.Join(a.Paths.BinDir, "zator"),
+		ArgsFile: filepath.Join(a.Paths.ZapretRoot, "nfqws2.args"),
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "предупреждение: службы после update: %v\n", err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if err := a.RestartZapretTransactional(ctx, func(ctx context.Context) error {
+		return mgr.Restart(ctx, service.UnitZapret2)
+	}); err != nil {
+		fmt.Fprintf(stderr, "предупреждение: рестарт zapret2: %v\n", err)
+	} else {
+		fmt.Fprintln(stdout, "zapret2 перезапущен")
+	}
+	_ = mgr.Restart(ctx, service.UnitValidator)
+	if err := mgr.Restart(ctx, service.UnitWebUI); err != nil {
+		fmt.Fprintf(stderr, "предупреждение: рестарт webui: %v\n", err)
+	} else {
+		fmt.Fprintln(stdout, "webui перезапущен (если служба была установлена)")
+	}
+}
+
+// cmdUpdateStrategies — тот же путь, что Web UI setting=strategies_feed:
+// verify Ed25519 → state/strategies-extra.tsv → EnsureProfileStrategy (dedupe) → конфиг.
+func cmdUpdateStrategies(a *app.App, stdout, stderr io.Writer) int {
+	u := deploy.New(a.Paths)
+	res, err := u.ApplyStrategiesFeed(context.Background())
+	if err != nil {
+		fmt.Fprintf(stderr, "каталог стратегий: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "каталог стратегий: tag=%s строк=%d → %s\n", res.Tag, res.Applied, res.Path)
+
+	cfg, err := config.Load(a.Paths.ZapretConfig)
+	if err != nil {
+		fmt.Fprintf(stderr, "конфиг zapret2: %v\n", err)
+		return 1
+	}
+	applied := cfg.ApplyStrategiesFeedLines(res.Strategies)
+	if applied.Registered > 0 {
+		if err := cfg.Save(); err != nil {
+			fmt.Fprintf(stderr, "сохранение конфига: %v\n", err)
+			return 1
+		}
+	}
+	fmt.Fprintf(stdout, "регистрация: новых=%d пропущено(dedupe)=%d\n", applied.Registered, applied.Skipped)
+	for _, w := range applied.Warnings {
+		fmt.Fprintf(stderr, "предупреждение: %s\n", w)
+	}
+	if applied.Registered > 0 {
+		fmt.Fprintln(stdout, "нужен restart zapret2 (Web UI → Обзор или служба), чтобы datapath подхватил стратегии")
 	}
 	return 0
 }
@@ -353,9 +442,11 @@ func cmdUninstall(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// newWebHandler собирает обработчик Web UI: API (/cgi-bin/*.cgi и /api/*) и
-// статику. Без auth_enabled API открыт всем — предупреждение в stderr.
-func newWebHandler(a *app.App, stderr io.Writer) (http.Handler, error) {
+// newWebServer собирает Web UI API и статику. Без auth_enabled — предупреждение в stderr.
+func newWebServer(a *app.App, stderr io.Writer) (*webapi.Server, error) {
+	if !a.ConfigExists() {
+		return nil, fmt.Errorf("нет %s: сначала выполните zator install", a.ConfigPath)
+	}
 	api, err := webapi.New(webapi.Options{App: a})
 	if err != nil {
 		return nil, err
@@ -363,14 +454,15 @@ func newWebHandler(a *app.App, stderr io.Writer) (http.Handler, error) {
 	if !a.Config.AuthRequired() {
 		fmt.Fprintln(stderr, "Web UI без проверки доступа (auth_enabled=false); включите: zator auth enable / set-password")
 	}
-	return api.Handler(), nil
+	return api, nil
 }
 
 func cmdServe(name string, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	port := fs.Int("port", 0, "порт (по умолчанию из конфигурации, 17682)")
-	host := fs.String("host", "", "адрес привязки (по умолчанию все интерфейсы)")
+	host := fs.String("host", "", "адрес привязки (пусто + auth = все интерфейсы; без auth нужен явный -host или -listen-all)")
+	listenAll := fs.Bool("listen-all", false, "явно слушать все интерфейсы (обязательно при auth_enabled=false без -host)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -382,22 +474,39 @@ func cmdServe(name string, args []string, stdout, stderr io.Writer) int {
 	if *port != 0 {
 		a.Config.Port = *port
 	}
+	bindHost := strings.TrimSpace(*host)
+	if !a.Config.AuthRequired() {
+		if bindHost == "" && !*listenAll {
+			fmt.Fprintln(stderr, "auth отключён: укажите -host 127.0.0.1 (или другой) либо явный -listen-all")
+			return 2
+		}
+		if *listenAll && bindHost == "" {
+			fmt.Fprintln(stderr, "ВНИМАНИЕ: Web UI без проверки доступа слушает ВСЕ интерфейсы (-listen-all); ограничьте firewall")
+		} else if bindHost != "" {
+			fmt.Fprintf(stderr, "внимание: Web UI без проверки доступа на %s\n", bindHost)
+		}
+	} else if bindHost == "" {
+		fmt.Fprintf(stderr, "Web UI с auth слушает все интерфейсы (:%d); ограничьте доступ firewall / reverse proxy\n", a.Config.Port)
+	}
 	// Восстановить стоковые blob, если каталог пуст (ручная замена бинарника / старый uninstall).
 	if err := a.EnsureStockFakes(); err != nil {
 		fmt.Fprintf(stderr, "предупреждение files/fake: %v\n", err)
 	}
 
-	handler, err := newWebHandler(a, stderr)
+	api, err := newWebServer(a, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "ошибка инициализации Web UI: %v\n", err)
 		return 1
 	}
 
-	addr := net.JoinHostPort(*host, strconv.Itoa(a.Config.Port))
+	addr := net.JoinHostPort(bindHost, strconv.Itoa(a.Config.Port))
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           handler,
+		Handler:           api.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		// Тело: формы до 4 МиБ, бэкап до 32 МиБ; долгие update/restart без WriteTimeout.
+		ReadTimeout: 5 * time.Minute,
+		IdleTimeout: 2 * time.Minute,
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -407,6 +516,7 @@ func cmdServe(name string, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "предупреждение googlevideo-сбор: %v\n", err)
 	}
 	defer a.StopGooglevideoCollection()
+	api.StartBackground(ctx)
 
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.ListenAndServe() }()

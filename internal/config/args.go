@@ -103,6 +103,21 @@ func (c *Config) BuildNfqws2Args() []string {
 		}
 		out = append([]string{"--qnum=" + q}, out...)
 	}
+	// --fwmark: должен совпадать с DESYNC_MARK в firewall-хуке.
+	hasFwmark := false
+	for _, a := range out {
+		if strings.HasPrefix(a, "--fwmark=") || a == "--fwmark" {
+			hasFwmark = true
+			break
+		}
+	}
+	if !hasFwmark {
+		mark := c.GetDefault("DESYNC_MARK", "0x40000000")
+		if mark == "" {
+			mark = "0x40000000"
+		}
+		out = append([]string{"--fwmark=" + mark}, out...)
+	}
 	return out
 }
 

@@ -38,6 +38,7 @@ func newInstallEnv(t *testing.T) *envInstall {
 	_ = os.MkdirAll(pth.BinDir, 0o755)
 	_ = os.MkdirAll(filepath.Join(pth.StateDir, deploy.DirName), 0o755)
 
+
 	return &envInstall{
 		e:    e,
 		pth:  pth,
@@ -60,6 +61,11 @@ func (ei *envInstall) markInstalled() {
 // markNotInstalled — убирает markInstalled.
 func (ei *envInstall) markNotInstalled() {
 	_ = os.Remove(ei.pth.ZatorConfig)
+}
+
+// dummyBinary создаёт фиктивный бинарник для CreatePreUpdateBackup.
+func (ei *envInstall) dummyBinary() {
+	_ = os.WriteFile(filepath.Join(ei.pth.BinDir, "zator"), []byte("dummy"), 0o755)
 }
 
 // postForm — POST с url.Values (обёртка над e.do для удобства).
@@ -737,6 +743,7 @@ func TestHandleUpdateApply_GET_MethodNotAllowed(t *testing.T) {
 func TestHandleUpdateApply_POST(t *testing.T) {
 	ei := newInstallEnv(t)
 	ei.markInstalled()
+	ei.dummyBinary()
 	ei.writeVersionEnv(deploy.Version{ZatorVersion: "1.0.0"})
 
 	// POST /api/update-apply — обновитель попытается работать,
@@ -764,6 +771,7 @@ func TestHandleUpdateApply_POST(t *testing.T) {
 func TestHandleUpdateApply_POST_CGI_Alias(t *testing.T) {
 	ei := newInstallEnv(t)
 	ei.markInstalled()
+	ei.dummyBinary()
 
 	resp, _ := ei.postForm("/cgi-bin/update-apply.cgi", url.Values{})
 
@@ -788,6 +796,7 @@ func TestHandleUpdateApply_PUT_MethodNotAllowed(t *testing.T) {
 func TestHandleInstall_CGI_GET_vs_API_GET(t *testing.T) {
 	ei := newInstallEnv(t)
 	ei.markInstalled()
+	ei.dummyBinary()
 
 	// Оба пути должны вернуть одинаковый ответ
 	resp1, out1 := ei.e.get("/api/install")
@@ -836,6 +845,7 @@ func decodeJSON(t *testing.T, body []byte) map[string]any {
 func TestHandleInstall_IntegrationViaServer(t *testing.T) {
 	ei := newInstallEnv(t)
 	ei.markInstalled()
+	ei.dummyBinary()
 	ei.writeVersionEnv(deploy.Version{ZatorVersion: "3.0.0"})
 
 	// Строим сервер через existing Handler()
@@ -951,6 +961,7 @@ func TestHandleConfigRaw_IntegrationViaServer(t *testing.T) {
 func TestHandleUpdateApply_IntegrationViaServer(t *testing.T) {
 	ei := newInstallEnv(t)
 	ei.markInstalled()
+	ei.dummyBinary()
 
 	ts := httptest.NewServer(ei.e.srv.Handler())
 	defer ts.Close()
@@ -981,6 +992,7 @@ func TestHandleUpdateApply_IntegrationViaServer(t *testing.T) {
 func TestCheckUpdateAvailable_NoVersionFile(t *testing.T) {
 	ei := newInstallEnv(t)
 	ei.markInstalled()
+	ei.dummyBinary()
 	// Нет version.env → ReadVersion вернёт ошибку → updateAvailable=false
 	_ = os.Remove(deploy.VersionPath(ei.pth))
 
@@ -996,6 +1008,7 @@ func TestCheckUpdateAvailable_NoVersionFile(t *testing.T) {
 func TestCheckUpdateAvailable_SameVersion(t *testing.T) {
 	ei := newInstallEnv(t)
 	ei.markInstalled()
+	ei.dummyBinary()
 
 	// Записываем версию — curl вернёт ошибку (нет сети),
 	// значит updateAvailable=false
@@ -1014,6 +1027,7 @@ func TestCheckUpdateAvailable_SameVersion(t *testing.T) {
 func TestHandleInstall_GET_VersionZeroWhenNoFile(t *testing.T) {
 	ei := newInstallEnv(t)
 	ei.markInstalled()
+	ei.dummyBinary()
 	// Нет version.env → version должен быть ""
 	_ = os.Remove(deploy.VersionPath(ei.pth))
 

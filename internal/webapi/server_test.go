@@ -8,7 +8,7 @@ import (
 
 func TestStaticAndNotFound(t *testing.T) {
 	e := newEnv(t, envOpts{})
-	for _, name := range []string{"/", "/index.html", "/app.js", "/styles.css", "/favicon.svg"} {
+	for _, name := range []string{"/", "/index.html", "/app.js", "/styles.css", "/favicon.png", "/icon.png"} {
 		resp, body := e.do(http.MethodGet, name, nil, nil)
 		if resp.StatusCode != http.StatusOK || len(body) == 0 {
 			t.Errorf("%s: status=%d len=%d", name, resp.StatusCode, len(body))
@@ -59,8 +59,8 @@ func TestAuth(t *testing.T) {
 
 	resp, out := e.get("/api/status")
 	wantError(t, resp, out, http.StatusUnauthorized, "Требуется авторизация")
-	if resp.Header.Get("WWW-Authenticate") == "" {
-		t.Error("нет WWW-Authenticate")
+	if resp.Header.Get("WWW-Authenticate") != "" {
+		t.Errorf("/api/* не должен слать WWW-Authenticate: %q", resp.Header.Get("WWW-Authenticate"))
 	}
 	// Статика SPA открыта без cookie.
 	if resp, body := e.do(http.MethodGet, "/", nil, nil); resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "<html") {

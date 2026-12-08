@@ -250,7 +250,7 @@ func TestTrimSpaceASCII(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"  hello  ", "hello"},
 		{"	hello	", "hello"},
-		{"\r\nhello\r\n", "\nhello"}, // \n не входит в trim-набор для начала
+		{"\r\nhello\r\n", "hello"}, // strings.TrimSpace тримит всё
 		{"hello", "hello"},
 		{"", ""},
 		{"   ", ""},

@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -56,16 +57,45 @@ func buildArchive(t *testing.T, top string, extra ...fakeFile) []byte {
 
 func newServer(t *testing.T, version string, archive []byte, embedded bool, hits *int32) *httptest.Server {
 	t.Helper()
-	want := "/v" + version + "/" + AssetName(version, embedded)
+	return newServerSums(t, version, archive, embedded, hits, false)
+}
+
+// newServerSums поднимает mock-релиз. perFileOnly=true — формат апстрима
+// (только binaries/…, без суммы tar.gz).
+func newServerSums(t *testing.T, version string, archive []byte, embedded bool, hits *int32, perFileOnly bool) *httptest.Server {
+	t.Helper()
+	asset := AssetName(version, embedded)
+	want := "/v" + version + "/" + asset
+	sumsPath := "/v" + version + "/sha256sum.txt"
+	var sumsBody string
+	if perFileOnly {
+		// Считаем суммы тел бинарников из buildArchive (BIN:<arch>:<bin>).
+		var b strings.Builder
+		top := "zapret2-v" + version
+		for _, arch := range []string{"linux-x86_64", "linux-arm64", "linux-mipsel"} {
+			for _, name := range []string{"nfqws2", "ip2net", "mdig"} {
+				body := "BIN:" + arch + ":" + name
+				sum := sha256.Sum256([]byte(body))
+				fmt.Fprintf(&b, "%s  %s/binaries/%s/%s\n", hex.EncodeToString(sum[:]), top, arch, name)
+			}
+		}
+		sumsBody = b.String()
+	} else {
+		sum := sha256.Sum256(archive)
+		sumsBody = hex.EncodeToString(sum[:]) + "  " + asset + "\n"
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if hits != nil {
 			atomic.AddInt32(hits, 1)
 		}
-		if r.URL.Path != want {
+		switch r.URL.Path {
+		case want:
+			w.Write(archive)
+		case sumsPath:
+			w.Write([]byte(sumsBody))
+		default:
 			http.NotFound(w, r)
-			return
 		}
-		w.Write(archive)
 	}))
 	t.Cleanup(srv.Close)
 	return srv
@@ -251,6 +281,26 @@ func TestDownloadAndInstall(t *testing.T) {
 
 func runtimeExecBit() bool { return os.PathSeparator == '/' }
 
+func TestInstallWithUpstreamPerFileSums(t *testing.T) {
+	// Реальный sha256sum.txt апстрима не содержит суммы tar.gz — только binaries/*.
+	ver := "0.8.2"
+	srv := newServerSums(t, ver, buildArchive(t, "zapret2-v"+ver), false, nil, true)
+	root := filepath.Join(t.TempDir(), "opt", "zapret2")
+	res, err := DownloadAndInstall(context.Background(), Options{
+		Root: root, Arch: platform.ArchX86_64, Version: ver,
+		ReleaseBase: srv.URL, Client: fastClient(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ArchDir != "linux-x86_64" || res.Skipped {
+		t.Fatalf("%+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(root, "binaries", "linux-x86_64", BinNfqws2)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestInstallFromLocalArchive(t *testing.T) {
 	ver := "0.8.2"
 	dir := t.TempDir()
@@ -259,14 +309,17 @@ func TestInstallFromLocalArchive(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(archPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(archPath, buildArchive(t, "zapret2-v"+ver), 0o644); err != nil {
+	root := filepath.Join(dir, "opt", "zapret2")
+	raw := buildArchive(t, "zapret2-v"+ver)
+	sum := sha256.Sum256(raw)
+	if err := os.WriteFile(archPath, raw, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	root := filepath.Join(dir, "opt", "zapret2")
 	res, err := DownloadAndInstall(context.Background(), Options{
 		Root: root, Arch: platform.ArchX86_64, Version: ver,
 		VendorDir: filepath.Join(dir, "vendor"),
 		Offline:   true,
+		SHA256:    hex.EncodeToString(sum[:]),
 		Client:    fastClient(),
 	})
 	if err != nil {
@@ -281,9 +334,105 @@ func TestInstallFromLocalArchive(t *testing.T) {
 	// Offline без локального архива — ошибка, без сети.
 	if _, err := DownloadAndInstall(context.Background(), Options{
 		Root: filepath.Join(t.TempDir(), "z"), Arch: platform.ArchX86_64, Version: ver,
-		Offline: true, Client: fastClient(),
+		Offline: true, AllowInsecure: true, Client: fastClient(),
 	}); err == nil || !strings.Contains(err.Error(), "офлайн") {
 		t.Fatalf("offline without archive: %v", err)
+	}
+}
+
+func TestInstallFromLocalArchiveSidecarSHA256(t *testing.T) {
+	ver := "0.8.2"
+	dir := t.TempDir()
+	asset := AssetName(ver, false)
+	vendor := filepath.Join(dir, "vendor")
+	archPath := filepath.Join(vendor, asset)
+	if err := os.MkdirAll(vendor, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw := buildArchive(t, "zapret2-v"+ver)
+	sum := sha256.Sum256(raw)
+	hexSum := hex.EncodeToString(sum[:])
+	if err := os.WriteFile(archPath, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(archPath+".sha256", []byte(hexSum+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(dir, "opt", "zapret2")
+	res, err := DownloadAndInstall(context.Background(), Options{
+		Root: root, Arch: platform.ArchX86_64, Version: ver,
+		VendorDir: vendor, Offline: true, Client: fastClient(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(res.URL, "file://") {
+		t.Fatalf("local sidecar: %+v", res)
+	}
+	// Offline + local без sidecar и без Options.SHA256 — ошибка.
+	bare := t.TempDir()
+	bareVendor := filepath.Join(bare, "vendor")
+	if err := os.MkdirAll(bareVendor, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bareVendor, asset), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DownloadAndInstall(context.Background(), Options{
+		Root: filepath.Join(bare, "z"), Arch: platform.ArchX86_64, Version: ver,
+		VendorDir: bareVendor, Offline: true, Client: fastClient(),
+	}); err == nil || !strings.Contains(err.Error(), "SHA256") {
+		t.Fatalf("offline without sidecar: %v", err)
+	}
+}
+
+func TestResolveLocalArchiveBundleDir(t *testing.T) {
+	ver := "0.8.2"
+	asset := AssetName(ver, false)
+	bundle := t.TempDir()
+	vendor := filepath.Join(bundle, "vendor")
+	if err := os.MkdirAll(vendor, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw := buildArchive(t, "zapret2-v"+ver)
+	if err := os.WriteFile(filepath.Join(vendor, asset), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ZATOR_BUNDLE_DIR", bundle)
+	t.Setenv(EnvVendorDir, "")
+	got, ok := resolveLocalArchive(Options{Root: filepath.Join(t.TempDir(), "zapret2")}, asset)
+	if !ok || !strings.Contains(got, filepath.Join("vendor", asset)) {
+		t.Fatalf("got=%q ok=%v", got, ok)
+	}
+}
+
+func TestResolveLocalArchiveSHA256(t *testing.T) {
+	dir := t.TempDir()
+	asset := "zapret2-v1.tar.gz"
+	arch := filepath.Join(dir, asset)
+	want := strings.Repeat("ab", 32)
+	if err := os.WriteFile(arch, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(arch+".sha256", []byte(want+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := resolveLocalArchiveSHA256(arch, asset)
+	if !ok || got != want {
+		t.Fatalf("sidecar hex: got=%q ok=%v", got, ok)
+	}
+	dir2 := t.TempDir()
+	arch2 := filepath.Join(dir2, asset)
+	if err := os.WriteFile(arch2, []byte("y"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sumLine := want + "  " + asset + "\n"
+	if err := os.WriteFile(filepath.Join(dir2, "sha256sum.txt"), []byte(sumLine), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, ok = resolveLocalArchiveSHA256(arch2, asset)
+	if !ok || got != want {
+		t.Fatalf("sha256sum.txt: got=%q ok=%v", got, ok)
 	}
 }
 

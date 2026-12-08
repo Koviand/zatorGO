@@ -4,7 +4,8 @@
 //
 // Каждый эндпоинт доступен по двум путям: /cgi-bin/<name>.cgi (совместимость с
 // фронтендом) и /api/<name> (чистый алиас). Ответы — всегда JSON
-// `application/json; charset=utf-8`; ошибки имеют вид {"error":"текст"}.
+// `application/json; charset=utf-8`. Ошибки: {"ok":false,"error":"…","code":"…"}
+// (поле error сохранено для старых клиентов).
 //
 // # Авторизация
 //
@@ -38,6 +39,7 @@ import (
 
 	"github.com/AloofLibra/zator/internal/app"
 	"github.com/AloofLibra/zator/internal/config"
+	"github.com/AloofLibra/zator/internal/domains"
 	"github.com/AloofLibra/zator/internal/netcheck"
 	"github.com/AloofLibra/zator/internal/orchestra"
 	"github.com/AloofLibra/zator/internal/paths"
@@ -105,6 +107,7 @@ type Server struct {
 	paths    paths.Paths
 	static   fs.FS
 	store    *orchestra.Store
+	domains  *domains.Manager
 	svc      service.Manager
 	svcErr   error
 	checker  NetChecker
@@ -115,12 +118,36 @@ type Server struct {
 	cfgMu  sync.Mutex // сериализует изменения config
 	listMu sync.Mutex // сериализует изменения списков доменов
 
-	// runtimeMu сериализует start/stop/restart zapret2 и supersweep start/cancel,
+	// runtimeMu сериализует start/stop/restart zapret2, supersweep и auto-relock,
 	// чтобы не гонять службу во время прогона и наоборот.
 	runtimeMu sync.Mutex
+	// relockActive — tryRelock выполняется (проверять под runtimeMu).
+	relockActive bool
 
 	sweepMu sync.Mutex
 	sweeper Sweeper
+
+	flags      *bypassFlagsStore
+	lockOrigin *lockOriginStore
+	journal    *journalStore
+	relock     *relockMonitor
+	prober     StrategyProber // nil → NfqwsProbe; тесты подставляют stub
+
+	schedMu     sync.Mutex
+	schedCancel context.CancelFunc
+
+	events *eventHub // long-poll /api/events (RM0b)
+
+	// Кэш статуса процессов для частых status.cgi (15 с poll UI).
+	procCacheMu sync.Mutex
+	procCache   procStatusCache
+}
+
+const procStatusTTL = 3 * time.Second
+
+type procStatusCache struct {
+	zapretAt, validatorAt time.Time
+	zapretOK, validatorOK bool
 }
 
 // New создаёт сервер.
@@ -164,6 +191,13 @@ func New(opts Options) (*Server, error) {
 	}
 	s.store = orchestra.NewStore(s.paths.StateOrchestraDir())
 	s.store.MaxStrategy = s.maxStrategy
+	s.domains = domains.New(s.paths)
+	s.domains.Locks = s.store // один Store на каталог orchestra
+	s.flags = newBypassFlagsStore(s.paths.StateDir)
+	s.lockOrigin = newLockOriginStore(s.paths.StateOrchestraDir())
+	s.journal = newJournalStore(s.paths.StateDir)
+	s.relock = newRelockMonitor(s)
+	s.events = newEventHub()
 	return s, nil
 }
 
@@ -183,10 +217,13 @@ type endpoint func(s *Server, w http.ResponseWriter, r *http.Request, p params)
 var endpoints = map[string]endpoint{
 	"status":       (*Server).handleStatus,
 	"state":        (*Server).handleState,
+	"capabilities": (*Server).handleCapabilities,
 	"set-lock":     (*Server).handleSetLock,
 	"clear-lock":   (*Server).handleClearLock,
 	"service":      (*Server).handleService,
 	"check":        (*Server).handleCheck,
+	"repair":       (*Server).handleRepair,
+	"events":       (*Server).handleEvents,
 	"domains":      (*Server).handleDomains,
 	"backups":      (*Server).handleBackups,
 	"scopes":       (*Server).handleScopes,
@@ -317,27 +354,54 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeError(w http.ResponseWriter, status int, msg string) {
-	writeJSON(w, status, map[string]string{"error": msg})
+	writeErrorCode(w, status, codeFromStatus(status), msg, "")
 }
 
-// apiError — ошибка с HTTP-статусом.
+// writeErrorCode пишет envelope {"ok":false,"error","code"} + опциональный detail.
+func writeErrorCode(w http.ResponseWriter, status int, code, msg, detail string) {
+	if code == "" {
+		code = codeFromStatus(status)
+	}
+	body := map[string]any{
+		"ok":    false,
+		"error": msg,
+		"code":  code,
+	}
+	if detail != "" {
+		body["detail"] = detail
+	}
+	writeJSON(w, status, body)
+}
+
+// apiError — ошибка с HTTP-статусом и стабильным code.
 type apiError struct {
 	Status int
+	Code   string
 	Msg    string
+	Detail string
 }
 
 func (e *apiError) Error() string { return e.Msg }
 
-func errf(status int, msg string) *apiError { return &apiError{Status: status, Msg: msg} }
+func errf(status int, msg string) *apiError {
+	return &apiError{Status: status, Code: codeFromStatus(status), Msg: msg}
+}
+
+func errCode(status int, code, msg string) *apiError {
+	if code == "" {
+		code = codeFromStatus(status)
+	}
+	return &apiError{Status: status, Code: code, Msg: msg}
+}
 
 // writeErr отвечает ошибкой; не-apiError превращается в 500.
 func writeErr(w http.ResponseWriter, err error) {
 	var ae *apiError
 	if errors.As(err, &ae) {
-		writeError(w, ae.Status, ae.Msg)
+		writeErrorCode(w, ae.Status, ae.Code, ae.Msg, ae.Detail)
 		return
 	}
-	writeError(w, http.StatusInternalServerError, err.Error())
+	writeErrorCode(w, http.StatusInternalServerError, CodeInternal, err.Error(), "")
 }
 
 // requireMethod допускает только перечисленные методы (иначе 405).
@@ -356,7 +420,7 @@ func requireMethod(w http.ResponseWriter, r *http.Request, methods ...string) bo
 
 // errNotInstalled — живой config zapret2 отсутствует.
 func (s *Server) notInstalledErr() *apiError {
-	return &apiError{Status: http.StatusServiceUnavailable,
+	return &apiError{Status: http.StatusServiceUnavailable, Code: CodeUnavailable,
 		Msg: "zapret2 не установлен: нет файла " + s.paths.ZapretConfig}
 }
 
@@ -414,12 +478,34 @@ func (s *Server) editConfigs(fn func(*config.Config) error) error {
 
 // --- служба ---
 
+func (s *Server) invalidateProcCache() {
+	s.procCacheMu.Lock()
+	s.procCache = procStatusCache{}
+	s.procCacheMu.Unlock()
+}
+
 func (s *Server) zapretRunning(ctx context.Context) bool {
-	if s.svc == nil {
-		return service.IsNfqws2Running()
+	now := s.now()
+	s.procCacheMu.Lock()
+	if !s.procCache.zapretAt.IsZero() && now.Sub(s.procCache.zapretAt) < procStatusTTL {
+		ok := s.procCache.zapretOK
+		s.procCacheMu.Unlock()
+		return ok
 	}
-	st, err := s.svc.Status(ctx, service.UnitZapret2)
-	return err == nil && st.Running
+	s.procCacheMu.Unlock()
+
+	var ok bool
+	if s.svc == nil {
+		ok = service.IsNfqws2Running()
+	} else {
+		st, err := s.svc.Status(ctx, service.UnitZapret2)
+		ok = err == nil && st.Running
+	}
+	s.procCacheMu.Lock()
+	s.procCache.zapretAt = now
+	s.procCache.zapretOK = ok
+	s.procCacheMu.Unlock()
+	return ok
 }
 
 // restartIfRunning перезапускает zapret2, если он запущен; restarted — рестарт выполнен.
@@ -461,9 +547,14 @@ func (s *Server) restartIfRunning(ctx context.Context) bool {
 		} else {
 			s.app.ClearServiceWarnings()
 		}
+		s.invalidateProcCache()
 		return true
 	}
-	return s.svc.Restart(ctx, service.UnitZapret2) == nil
+	ok := s.svc.Restart(ctx, service.UnitZapret2) == nil
+	if ok {
+		s.invalidateProcCache()
+	}
+	return ok
 }
 
 // maybeRestart учитывает параметр restart=0 (отложить рестарт).

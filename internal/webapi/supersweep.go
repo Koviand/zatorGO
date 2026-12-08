@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/AloofLibra/zator/internal/firewall"
 	"github.com/AloofLibra/zator/internal/netcheck"
@@ -55,6 +56,9 @@ func (s *Server) sweeperOrDefault() (Sweeper, error) {
 	}
 
 	opts := netcheck.DefaultOptions()
+	// Обе TLS-версии учитываются в вердикте (иначе гонка 1.2/1.3 и tls_pref=both мёртв).
+	opts.WaitBoth = true
+	opts.ProbeGap = 50 * time.Millisecond
 	opts.DialContext = netcheck.BindPortRangeDialer(
 		firewall.SuperSweepPortFirst, firewall.SuperSweepPortLast)
 	checker := netcheck.NewChecker(opts)
@@ -72,6 +76,21 @@ func (s *Server) sweeperOrDefault() (Sweeper, error) {
 		Checker:     checker,
 		MaxStrategy: s.maxStrategy,
 		GVURL:       func(ctx context.Context) string { return "https://" + checker.ClusterDomain(ctx) },
+		Gate: func(ctx context.Context) netcheck.GateResult {
+			return (&netcheck.SpoofGate{}).Check(ctx)
+		},
+		OnProfileLock: func(profile, strategy int) {
+			if s.lockOrigin != nil && profile >= 1 && strategy > 0 {
+				_ = s.lockOrigin.Set(profile, OriginSupersweep)
+			}
+		},
+		CanApplyProfile: func(profile int) bool {
+			cfgLive, ok := s.readConfig()
+			if !ok || cfgLive == nil {
+				return true
+			}
+			return autoConflict(cfgLive, profile) == nil && profileModeGuard(cfgLive, profile) == nil
+		},
 	}
 	coord, err := sweep.New(cfg)
 	if err != nil {
@@ -132,6 +151,9 @@ func (s *Server) postSupersweep(_ *http.Request, p params) (map[string]any, erro
 	}
 	switch action {
 	case "start":
+		if s.relockActive {
+			return nil, errf(http.StatusConflict, "Сейчас выполняется auto-relock; подождите")
+		}
 		scope, err := scopeParam(p)
 		if err != nil {
 			return nil, err
@@ -140,6 +162,11 @@ func (s *Server) postSupersweep(_ *http.Request, p params) (map[string]any, erro
 		sp.Scope = scope
 		if v := p.Get("tls_pref"); v != "" {
 			sp.TLSPref = netcheck.ParseTLSPref(v)
+		}
+		if raw := p.Get("workers"); strings.TrimSpace(raw) != "" {
+			sp.Workers = strings.FieldsFunc(raw, func(r rune) bool {
+				return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '|'
+			})
 		}
 		if raw := p.Raw("domain"); strings.TrimSpace(raw) != "" {
 			sp.Domains = strings.FieldsFunc(raw, func(r rune) bool {
@@ -150,24 +177,28 @@ func (s *Server) postSupersweep(_ *http.Request, p params) (map[string]any, erro
 		if err := sw.Start(context.Background(), sp); err != nil {
 			switch {
 			case errors.Is(err, sweep.ErrBusy):
-				return nil, errf(http.StatusConflict, "Суперавтопрогон уже выполняется")
+				return nil, errCode(http.StatusConflict, CodeBusy, "Суперавтопрогон уже выполняется")
 			case errors.Is(err, sweep.ErrNoDomains):
 				return nil, errf(http.StatusBadRequest, "Нет корректных доменов РКН")
+			case errors.Is(err, sweep.ErrInvalidWorkers):
+				return nil, errf(http.StatusBadRequest, "Некорректные workers (ожидаются yt|gv|ds|rkn)")
 			case errors.Is(err, sweep.ErrDNSSpoofed):
-				return nil, errf(http.StatusConflict, "Системный DNS подменён или сломан: прогон не начат")
+				return nil, errCode(http.StatusConflict, CodeConflict, "Системный DNS подменён или сломан: прогон не начат")
 			case errors.Is(err, orchestra.ErrInvalid):
 				return nil, errf(http.StatusBadRequest, err.Error())
 			}
 			return nil, errf(http.StatusInternalServerError, "Не удалось запустить суперавтопрогон: "+err.Error())
 		}
+		s.publishEvent(Event{Type: "supersweep", State: "starting", Message: "supersweep started"})
 		return map[string]any{"ok": true, "started": true}, nil
 	case "cancel":
 		if err := sw.Cancel(); err != nil {
 			if errors.Is(err, sweep.ErrNotRunning) {
-				return nil, errf(http.StatusConflict, "Суперавтопрогон не запущен")
+				return nil, errCode(http.StatusConflict, CodeConflict, "Суперавтопрогон не запущен")
 			}
 			return nil, errf(http.StatusInternalServerError, "Не удалось отменить суперавтопрогон: "+err.Error())
 		}
+		s.publishEvent(Event{Type: "supersweep", State: "cancelled", Message: "supersweep cancelled"})
 		return map[string]any{"ok": true, "cancelled": true}, nil
 	}
 	return nil, errf(http.StatusBadRequest, "Некорректное действие: "+action)

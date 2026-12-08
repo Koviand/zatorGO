@@ -61,6 +61,11 @@ type Config struct {
 	CancelPoll time.Duration
 	// Logf — необязательный журнал (строки консоли прогона).
 	Logf func(format string, args ...any)
+	// OnProfileLock — после успешного применения победителя к профилю (не домену).
+	// Web UI пишет lock_origin=supersweep.
+	OnProfileLock func(profile, strategy int)
+	// CanApplyProfile — false → не писать лок профиля (auto_mode / mode guard).
+	CanApplyProfile func(profile int) bool
 }
 
 // Params — параметры одного суперавтопрогона.
@@ -87,6 +92,8 @@ type Params struct {
 	// медиапробу. Любое другое значение (например resolver_unavailable)
 	// помечает результаты googlevideo как unknown (TLS/CDN-тест без медиаданных).
 	MediaStatus string
+	// Workers — подмножество фаз (yt|gv|ds|rkn). Пусто — все Phases.
+	Workers []string
 }
 
 // DefaultParams возвращает значения по умолчанию из supersweep.sh.
@@ -321,6 +328,9 @@ func (c *Coordinator) logf(format string, args ...any) {
 
 func (c *Coordinator) prepare(ctx context.Context, p Params) (*run, error) {
 	p = p.Normalize()
+	if len(p.Workers) > 0 && len(NormalizeWorkers(p.Workers)) == 0 {
+		return nil, ErrInvalidWorkers
+	}
 	targets, dropped := SanitizeDomains(p.Domains)
 	for _, d := range dropped {
 		c.logf("Отброшен некорректный домен: %s", d)
@@ -518,15 +528,15 @@ func (r *run) execute(ctx context.Context) (Report, error) {
 		_ = fsutil.AtomicWriteFile(r.path(fileMediaStatus), []byte(r.p.MediaStatus+"\n"), 0o644)
 	}
 
+	phases := NormalizeWorkers(r.p.Workers)
 	if ctx.Err() == nil {
-		r.alive = strings.Join(Phases, ",")
+		r.alive = strings.Join(phases, ",")
 		if err := r.setState(StateRunning); err != nil {
 			return Report{}, err
 		}
 	}
-
 	cancelled := ctx.Err() != nil
-	for i, phase := range Phases {
+	for i, phase := range phases {
 		if ctx.Err() != nil {
 			cancelled = true
 			break
@@ -541,7 +551,7 @@ func (r *run) execute(ctx context.Context) (Report, error) {
 			break
 		}
 		r.settleWorker(phase)
-		if phase != WorkerRKN && i < len(Phases)-1 {
+		if phase != WorkerRKN && i < len(phases)-1 {
 			c.logf("Пауза между фазами: %s", r.p.PhasePause)
 			if err := r.sleep(ctx, r.p.PhasePause); err != nil {
 				cancelled = true
@@ -847,7 +857,13 @@ func (r *run) settleWorker(name string) {
 	}
 	switch {
 	case winner > 0:
-		if err := r.setLocks(strconv.Itoa(pkey), protos, winner); err != nil {
+		if r.c.cfg.CanApplyProfile != nil && !r.c.cfg.CanApplyProfile(pkey) {
+			r.c.logf("Профиль %d: применение пропущено (auto_mode / mode guard)", pkey)
+			if name != WorkerRKN {
+				r.restorePrev("profile", strconv.Itoa(pkey))
+				marker = "skipped"
+			}
+		} else if err := r.setLocks(strconv.Itoa(pkey), protos, winner); err != nil {
 			r.c.logf("Профиль %d: не удалось применить стратегию %d: %v", pkey, winner, err)
 			if name != WorkerRKN {
 				marker = "error"
@@ -858,6 +874,9 @@ func (r *run) settleWorker(name string) {
 			}
 			r.noteApplied("profile", strconv.Itoa(pkey), winner)
 			r.c.logf("Профиль %d: применена стратегия %d", pkey, winner)
+			if r.c.cfg.OnProfileLock != nil {
+				r.c.cfg.OnProfileLock(pkey, winner)
+			}
 		}
 	case name == WorkerRKN:
 		r.c.logf("РКН: зелёного покрытия нет — профильная строка не менялась")

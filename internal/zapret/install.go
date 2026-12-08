@@ -56,8 +56,11 @@ type Options struct {
 	ReleaseBase string
 	// MirrorBase — зеркало релизов (аналог ZAPRET2_RELEASE_MIRROR_BASE).
 	MirrorBase string
-	// SHA256 — ожидаемая контрольная сумма архива (необязательно).
+	// SHA256 — ожидаемая контрольная сумма архива. Если пусто — при онлайн-установке
+	// сумма берётся из sha256sum.txt релиза (fail-closed).
 	SHA256 string
+	// AllowInsecure — разрешить установку без SHA256 (только осознанный bypass).
+	AllowInsecure bool
 
 	// IncludeLua — дополнительно распаковать lua/ из архива
 	// (zapret-lib.lua, zapret-antidpi.lua и т.д.).
@@ -193,7 +196,44 @@ func DownloadAndInstall(ctx context.Context, opts Options) (*Result, error) {
 
 	asset := AssetName(ver, embedded)
 	archive := filepath.Join(work, asset)
-	if local, ok := resolveLocalArchive(opts, asset); ok {
+	offline := opts.Offline || envTruthy("Z2R_OFFLINE") || envTruthy("ZATOR_OFFLINE")
+	local, hasLocal := resolveLocalArchive(opts, asset)
+
+	// Апстрим публикует sha256sum.txt с per-file суммами binaries/…, а не хешем tar.gz.
+	// Поэтому: сумма архива — если есть; иначе после распаковки сверяем nfqws2 (+ ip2net/mdig).
+	var sumIdx SumIndex
+	verifyBins := false
+	if opts.SHA256 == "" && !opts.AllowInsecure {
+		if hasLocal {
+			if sum, ok := resolveLocalArchiveSHA256(local, asset); ok {
+				opts.SHA256 = sum
+				opts.logf("SHA256 из локального sidecar: %s…", sum[:12])
+			} else if offline {
+				return nil, fmt.Errorf("zapret: офлайн-установка требует Options.SHA256, файл %s.sha256 или sha256sum.txt рядом с архивом (или AllowInsecure)", filepath.Base(local))
+			}
+		}
+		if opts.SHA256 == "" && !offline {
+			idx, err := fetchSumIndex(ctx, client, url)
+			if err != nil {
+				return nil, fmt.Errorf("zapret: SHA256 обязателен (sha256sum.txt): %w", err)
+			}
+			sumIdx = idx
+			if sum := idx.ArchiveSum(asset); sum != "" {
+				opts.SHA256 = sum
+				opts.logf("SHA256 архива из sha256sum.txt: %s…", sum[:12])
+			} else if idx.HasBinarySums() {
+				verifyBins = true
+				opts.logf("sha256sum.txt: per-file суммы (проверка после распаковки)")
+			} else {
+				return nil, fmt.Errorf("zapret: в sha256sum.txt нет суммы для %s и нет binaries/*", asset)
+			}
+		}
+	}
+	if opts.SHA256 == "" && opts.AllowInsecure {
+		opts.logf("предупреждение: установка без проверки SHA256 (AllowInsecure)")
+	}
+
+	if hasLocal {
 		opts.logf("локальный архив %s", local)
 		if err := copyFile(local, archive, 0o644); err != nil {
 			return nil, fmt.Errorf("zapret: копирование локального архива: %w", err)
@@ -207,7 +247,6 @@ func DownloadAndInstall(ctx context.Context, opts Options) (*Result, error) {
 		}
 		res.URL = "file://" + filepath.ToSlash(local)
 	} else {
-		offline := opts.Offline || envTruthy("Z2R_OFFLINE") || envTruthy("ZATOR_OFFLINE")
 		if offline {
 			return nil, fmt.Errorf("zapret: офлайн-режим, нет локального архива %s (положите в vendor/ или задайте LocalArchive)", asset)
 		}
@@ -252,6 +291,11 @@ func DownloadAndInstall(ctx context.Context, opts Options) (*Result, error) {
 	}
 	if !fileExists(filepath.Join(stage, "binaries", archDir, BinNfqws2)) {
 		return nil, fmt.Errorf("zapret: %s не распакован", BinNfqws2)
+	}
+	if verifyBins {
+		if err := verifyStagedBinaries(stage, archDir, sumIdx); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := commit(root, stage, archDir, opts.IncludeLua); err != nil {
@@ -491,6 +535,10 @@ func resolveLocalArchive(opts Options, asset string) (string, bool) {
 	}
 	addDir(opts.VendorDir)
 	addDir(os.Getenv(EnvVendorDir))
+	// ZATOR_BUNDLE_DIR/vendor — офлайн-бандл (README: ZATOR_BUNDLE_DIR=… zator install).
+	if bd := strings.TrimSpace(os.Getenv("ZATOR_BUNDLE_DIR")); bd != "" {
+		addDir(filepath.Join(bd, "vendor"))
+	}
 	if opts.Root != "" {
 		addDir(filepath.Join(filepath.Dir(opts.Root), "vendor"))
 		addDir(filepath.Join(opts.Root, "vendor"))
@@ -498,6 +546,48 @@ func resolveLocalArchive(opts Options, asset string) (string, bool) {
 	for _, p := range candidates {
 		if fileExists(p) {
 			return p, true
+		}
+	}
+	return "", false
+}
+
+// resolveLocalArchiveSHA256 ищет сумму рядом с локальным архивом:
+// <archive>.sha256 (hex или строка sha256sum) либо sha256sum.txt / SHA256SUMS в том же каталоге.
+func resolveLocalArchiveSHA256(archive, asset string) (string, bool) {
+	archive = strings.TrimSpace(archive)
+	if archive == "" {
+		return "", false
+	}
+	asset = path.Base(asset)
+	if asset == "" || asset == "." {
+		asset = filepath.Base(archive)
+	}
+	readSumFile := func(p string) (string, bool) {
+		body, err := os.ReadFile(p)
+		if err != nil {
+			return "", false
+		}
+		trimmed := strings.TrimSpace(string(body))
+		if sha256HexRe.MatchString(trimmed) {
+			return strings.ToLower(trimmed), true
+		}
+		if sum := ParseSHA256SumFile(body).ArchiveSum(asset); sum != "" {
+			return sum, true
+		}
+		// Одна строка «hex  filename» без полного индекса.
+		fields := strings.Fields(trimmed)
+		if len(fields) >= 1 && sha256HexRe.MatchString(fields[0]) {
+			return strings.ToLower(fields[0]), true
+		}
+		return "", false
+	}
+	if sum, ok := readSumFile(archive + ".sha256"); ok {
+		return sum, true
+	}
+	dir := filepath.Dir(archive)
+	for _, name := range []string{"sha256sum.txt", "SHA256SUMS"} {
+		if sum, ok := readSumFile(filepath.Join(dir, name)); ok {
+			return sum, true
 		}
 	}
 	return "", false

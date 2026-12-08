@@ -88,7 +88,10 @@ func TestInstallInvalidSource(t *testing.T) {
 
 func TestInstallNoAuth(t *testing.T) {
 	setupEnv(t)
-	if code, _, errOut := runCmd(t, "install", "-zapret=false", "-skip-service", "-no-auth"); code != 0 {
+	if code, _, errOut := runCmd(t, "install", "-zapret=false", "-skip-service", "-no-auth"); code != 2 {
+		t.Fatalf("no-auth без -listen-all/-host: code=%d %s", code, errOut)
+	}
+	if code, _, errOut := runCmd(t, "install", "-zapret=false", "-skip-service", "-no-auth", "-listen-all"); code != 0 {
 		t.Fatalf("install: %d %s", code, errOut)
 	}
 	if code, out, _ := runCmd(t, "auth", "status"); code != 0 || !strings.Contains(out, "auth_enabled:  false") {
@@ -96,9 +99,20 @@ func TestInstallNoAuth(t *testing.T) {
 	}
 }
 
+func TestServeNoAuthRequiresHostOrListenAll(t *testing.T) {
+	setupEnv(t)
+	if code, _, errOut := runCmd(t, "install", "-zapret=false", "-skip-service", "-no-auth", "-listen-all"); code != 0 {
+		t.Fatalf("install: %d %s", code, errOut)
+	}
+	code, _, errOut := runCmd(t, "webui")
+	if code != 2 || !strings.Contains(errOut, "auth отключён") {
+		t.Fatalf("webui без -host/-listen-all: code=%d err=%q", code, errOut)
+	}
+}
+
 func TestWebHandlerServesAPIAndStatic(t *testing.T) {
 	setupEnv(t)
-	if code, _, errOut := runCmd(t, "install", "-port", "18081", "-zapret=false", "-skip-service", "-no-auth"); code != 0 {
+	if code, _, errOut := runCmd(t, "install", "-port", "18081", "-zapret=false", "-skip-service", "-no-auth", "-listen-all"); code != 0 {
 		t.Fatalf("install: %d %s", code, errOut)
 	}
 	a, err := app.Load()
@@ -109,14 +123,14 @@ func TestWebHandlerServesAPIAndStatic(t *testing.T) {
 		t.Fatalf("no-auth install: %+v", a.Config)
 	}
 	var warn bytes.Buffer
-	h, err := newWebHandler(a, &warn)
+	h, err := newWebServer(a, &warn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(warn.String(), "без проверки доступа") {
 		t.Errorf("ожидалось сообщение об открытом доступе: %q", warn.String())
 	}
-	ts := httptest.NewServer(h)
+	ts := httptest.NewServer(h.Handler())
 	defer ts.Close()
 
 	get := func(path string) (*http.Response, []byte) {
@@ -152,11 +166,26 @@ func TestWebHandlerWarnsWithoutAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	a.DisableAuthExplicitly()
+	if err := a.Save(); err != nil {
+		t.Fatal(err)
+	}
 	var warn bytes.Buffer
-	if _, err := newWebHandler(a, &warn); err != nil {
+	if _, err := newWebServer(a, &warn); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(warn.String(), "без проверки доступа") {
 		t.Errorf("нет сообщения об открытом доступе: %q", warn.String())
+	}
+}
+
+func TestWebHandlerRequiresConfig(t *testing.T) {
+	setupEnv(t)
+	a, err := app.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newWebServer(a, io.Discard); err == nil {
+		t.Fatal("ожидалась ошибка без zator.json")
 	}
 }

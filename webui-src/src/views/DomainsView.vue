@@ -8,7 +8,7 @@ import {
   refreshDomainList, refreshDomains, type DomainListName,
 } from '../stores/domains'
 import { modeSettings } from '../stores/settings'
-import { scope, scopes } from '../stores/status'
+import { refreshAll, scope, scopes } from '../stores/status'
 import { showToast } from '../stores/toast'
 import { confirmDialog } from '../stores/confirm'
 
@@ -16,6 +16,8 @@ const route = useRoute()
 const router = useRouter()
 const input = ref('')
 const bulk = ref('')
+const explainInput = ref('')
+const explainResult = ref('')
 const strategyDraft = ref<Record<string, string>>({})
 
 const labels: Record<DomainListName, string> = {
@@ -49,9 +51,15 @@ watch(scope, () => {
   if (isGooglevideo.value) void refreshDomainList('googlevideo')
 })
 
-function changeScope(v: string) {
+async function changeScope(v: string) {
   scope.value = v || 'default'
   router.replace({ query: { ...route.query, scope: scope.value } })
+  // Синхронизировать status/locks с выбранным scope (иначе вкладка «Стратегии» видит старые локи).
+  try {
+    await withBusy('domain-scope', () => refreshAll())
+  } catch (e) {
+    showToast((e as Error).message, 'error')
+  }
 }
 
 watch(list, (payload) => {
@@ -62,10 +70,11 @@ watch(list, (payload) => {
     if (!alive.has(key)) delete next[key]
   }
   for (const item of payload.items) {
+    const strat = item.strategy != null && item.strategy >= 1 ? String(item.strategy) : ''
     if (next[item.value] === undefined) {
-      next[item.value] = item.strategy != null ? String(item.strategy) : ''
-    } else if (!String(next[item.value] ?? '').trim() && item.strategy != null) {
-      next[item.value] = String(item.strategy)
+      next[item.value] = strat
+    } else if (!String(next[item.value] ?? '').trim() && strat) {
+      next[item.value] = strat
     }
   }
   strategyDraft.value = next
@@ -80,11 +89,12 @@ async function add() {
   if (!d) return
   try {
     await withBusy('domain-add', async () => {
-      await domains.add(active.value, d, scope.value)
+      const res = await domains.add(active.value, d, scope.value)
       input.value = ''
       await refreshDomainList(active.value)
+      if (res.check) domainChecks[d] = res.check
+      showToast('Добавлено')
     })
-    showToast('Добавлено')
   } catch (e) {
     showToast((e as Error).message, 'error')
   }
@@ -126,6 +136,42 @@ async function importList() {
   }
 }
 
+async function refreshCheckGv() {
+  try {
+    await withBusy('gv-refresh-check', async () => {
+      const res = await domains.refresh_check() as { check_ok?: boolean; hosts_added?: number; ipv4_count?: number }
+      await refreshDomainList('googlevideo')
+      showToast(`GV: hosts +${res.hosts_added || 0}, ipv4 ${res.ipv4_count ?? '—'}, check ${res.check_ok ? 'ok' : 'fail'}`,
+        res.check_ok ? undefined : 'warning')
+    })
+  } catch (e) {
+    showToast((e as Error).message, 'error')
+  }
+}
+
+async function explainDomain() {
+  const d = explainInput.value.trim()
+  if (!d) return
+  try {
+    await withBusy('domain-explain', async () => {
+      const res = await domains.explain(d)
+      if (!res.matched) {
+        explainResult.value = `${res.domain}: не в обходе` +
+          (res.hostlist_mode ? ` (режим: ${res.hostlist_mode})` : '')
+      } else {
+        explainResult.value = `${res.domain}: ${(res.matches || []).map((m) => {
+          const role = m.role ? `:${m.role}` : ''
+          const note = m.note ? ` (${m.note})` : ''
+          return `${m.list}/${m.match}${role}${note}`
+        }).join(', ')}`
+      }
+      if (res.custom_rkn_hint) showToast(res.custom_rkn_hint, 'warning')
+    })
+  } catch (e) {
+    showToast((e as Error).message, 'error')
+  }
+}
+
 async function refreshLists() {
   try {
     await withBusy('domains-refresh', async () => {
@@ -154,8 +200,9 @@ async function setStrategy(domain: string) {
         await domains.clear_strategy(domain, scope.value)
         strategyDraft.value[domain] = ''
       } else {
-        await domains.set_strategy(domain, raw, scope.value)
+        const res = await domains.set_strategy(domain, raw, scope.value)
         strategyDraft.value[domain] = raw
+        if (res.check) domainChecks[domain] = res.check
       }
       await refreshDomainList(active.value)
       showToast((!raw || raw === '0') ? `Стратегия снята с ${domain}` : `Стратегия ${raw} для ${domain}`)
@@ -236,6 +283,17 @@ async function checkDomain(domain: string) {
         <h2>{{ list?.title || labels[active] }}</h2>
         <span class="chip">{{ list?.items?.length ?? 0 }}</span>
       </div>
+      <div v-if="isGooglevideo && list?.quality" class="panel-d" style="margin-bottom:0.65rem">
+        <strong>YouTube media CDN</strong> ·
+        seed {{ list.quality.seed_state || '—' }} ·
+        auto_locks {{ list.quality.auto_locks_count ?? 0 }} ·
+        ipv4 {{ list.quality.ipv4_count ?? 0 }}{{ list.quality.ipv4_fresh ? ' (fresh)' : '' }} ·
+        wssize {{ list.quality.wssize ? 'on' : 'off' }} ·
+        hosts {{ list.quality.hosts_count ?? 0 }}
+        <div class="actions" style="margin-top:0.45rem">
+          <button type="button" :disabled="busyActive" @click="refreshCheckGv">Обновить + проверить</button>
+        </div>
+      </div>
       <p v-if="isGooglevideo" class="panel-d">
         Автопробой TLS/CDN + обучение на трафике:
         <code>^rr\d+---sn-[a-z0-9-]+\.googlevideo\.com$</code>
@@ -277,6 +335,15 @@ async function checkDomain(domain: string) {
             @click="importList">Импортировать</button>
         </div>
       </div>
+
+      <div class="field" style="margin-top:0.9rem">
+        <span>Проверить домен (explain)</span>
+        <div class="row">
+          <input v-model="explainInput" placeholder="example.com" :disabled="busyActive" style="flex:1;min-width:12rem">
+          <button type="button" :disabled="busyActive" @click="explainDomain">Почему в обходе?</button>
+        </div>
+        <p v-if="explainResult" class="panel-d">{{ explainResult }}</p>
+      </div>
     </div>
 
     <div v-if="isGooglevideo && (list?.auto_locks || []).length" class="domain-list" style="margin-top:0.85rem">
@@ -303,7 +370,7 @@ async function checkDomain(domain: string) {
           </div>
           <div v-if="active === 'custom_rkn'" class="row" style="margin-top:0.45rem">
             <input
-              :value="strategyDraft[item.value] ?? (item.strategy != null ? String(item.strategy) : '')"
+              :value="strategyDraft[item.value] ?? (item.strategy != null && item.strategy >= 1 ? String(item.strategy) : '')"
               type="number" min="1" placeholder="стратегия"
               :disabled="busyActive" style="max-width:7rem"
               @input="strategyDraft[item.value] = ($event.target as HTMLInputElement).value"
