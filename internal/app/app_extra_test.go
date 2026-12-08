@@ -44,12 +44,12 @@ func TestLoadFromDisk(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "zator.json")
 	cfg := map[string]interface{}{
-		"port":           8080,
-		"auth_enabled":   true,
-		"password_hash":  "bcrypt_hash_here",
-		"session_token":  "abc123",
-		"mirror":         "github.com",
-		"zapret_source":  "fork",
+		"port":          8080,
+		"auth_enabled":  true,
+		"password_hash": "bcrypt_hash_here",
+		"session_token": "abc123",
+		"mirror":        "github.com",
+		"zapret_source": "fork",
 	}
 	data, _ := json.Marshal(cfg)
 	if err := os.WriteFile(cfgPath, data, 0o644); err != nil {
@@ -952,12 +952,14 @@ func TestApplyDetectedIfacesBadConfig(t *testing.T) {
 	dir := t.TempDir()
 	zapretRoot := filepath.Join(dir, "zapret")
 	p := paths.New(dir, zapretRoot)
+	// Путь к конфигу — каталог вместо файла: os.ReadFile вернёт ошибку
+	// на любой платформе (Windows/Linux), в отличие от битого содержимого,
+	// которое Parse может молча проглотить.
 	p.ZapretConfig = filepath.Join(zapretRoot, "config")
-	// Создаём битый конфиг
 	if err := os.MkdirAll(zapretRoot, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(p.ZapretConfig, []byte("{{{{"), 0o644); err != nil {
+	if err := os.MkdirAll(p.ZapretConfig, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	a := &App{Paths: p, Platform: platform.Platform{Kind: platform.KindVPS}}

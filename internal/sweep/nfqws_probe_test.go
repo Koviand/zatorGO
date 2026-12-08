@@ -69,7 +69,7 @@ func TestNfqwsProbeStart_NoBinary(t *testing.T) {
 
 	probe := mustNewNfqwsProbe(t, NfqwsProbeConfig{
 		Paths:      p,
-		ReadFile: func(string) ([]byte, error) { return []byte("32768\t60999\n"), nil },
+		ReadFile:   func(string) ([]byte, error) { return []byte("32768\t60999\n"), nil },
 		Config:     &cfg,
 		Runner:     runner,
 		User:       "nobody",
@@ -150,7 +150,7 @@ func TestNfqwsProbeStart_Stop(t *testing.T) {
 
 	probe := mustNewNfqwsProbe(t, NfqwsProbeConfig{
 		Paths:      p,
-		ReadFile: func(string) ([]byte, error) { return []byte("32768\t60999\n"), nil },
+		ReadFile:   func(string) ([]byte, error) { return []byte("32768\t60999\n"), nil },
 		Config:     &cfg,
 		Runner:     runner,
 		StartDelay: 100 * time.Millisecond,
@@ -257,7 +257,7 @@ func TestNfqwsProbeStop_OrphanCleanup(t *testing.T) {
 
 	probe := mustNewNfqwsProbe(t, NfqwsProbeConfig{
 		Paths:      p,
-		ReadFile: func(string) ([]byte, error) { return []byte("32768\t60999\n"), nil },
+		ReadFile:   func(string) ([]byte, error) { return []byte("32768\t60999\n"), nil },
 		Config:     &cfg,
 		Runner:     runner,
 		StartDelay: 100 * time.Millisecond,
@@ -322,11 +322,11 @@ func TestNfqwsProbeBuildArgs_Qnum(t *testing.T) {
 	}
 
 	probe := mustNewNfqwsProbe(t, NfqwsProbeConfig{
-		Paths:  p,
+		Paths:    p,
 		ReadFile: func(string) ([]byte, error) { return []byte("32768\t60999\n"), nil },
-		Config: &cfg,
-		User:   "nobody",
-		UID:    65534,
+		Config:   &cfg,
+		User:     "nobody",
+		UID:      65534,
 	})
 
 	// luaDir.
@@ -388,7 +388,7 @@ func TestNfqwsProbeWriteProbeLua_Dirs(t *testing.T) {
 
 	probe2 := mustNewNfqwsProbe(t, NfqwsProbeConfig{
 		Paths:      p,
-		ReadFile: func(string) ([]byte, error) { return []byte("32768\t60999\n"), nil },
+		ReadFile:   func(string) ([]byte, error) { return []byte("32768\t60999\n"), nil },
 		Config:     &cfg,
 		Runner:     runner,
 		User:       "nobody",
@@ -502,7 +502,7 @@ func TestNfqwsProbeStart_Stop_Nftables(t *testing.T) {
 
 	probe := mustNewNfqwsProbe(t, NfqwsProbeConfig{
 		Paths:      p,
-		ReadFile: func(string) ([]byte, error) { return []byte("32768\t60999\n"), nil },
+		ReadFile:   func(string) ([]byte, error) { return []byte("32768\t60999\n"), nil },
 		Config:     &cfg,
 		Runner:     runner,
 		StartDelay: 100 * time.Millisecond,
@@ -601,7 +601,7 @@ func TestNfqwsProbeStart_WithExistingPid(t *testing.T) {
 
 	probe := mustNewNfqwsProbe(t, NfqwsProbeConfig{
 		Paths:      p,
-		ReadFile: func(string) ([]byte, error) { return []byte("32768\t60999\n"), nil },
+		ReadFile:   func(string) ([]byte, error) { return []byte("32768\t60999\n"), nil },
 		Config:     &cfg,
 		Runner:     runner,
 		StartDelay: 100 * time.Millisecond,
@@ -666,20 +666,21 @@ func TestNfqwsProbeHealthy_ExitedProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Mock NewCmd: короткоживущий процесс (exit 0).
+	// Mock NewCmd: процесс, живущий ~500 мс (успевает пережить StartDelay=100 мс,
+	// но завершается до Healthy()).
 	newCmd := func(ctx context.Context, name string, args []string) *exec.Cmd {
 		var c *exec.Cmd
 		if runtime.GOOS == "windows" {
-			c = exec.Command("cmd.exe", "/C", "exit", "0")
+			c = exec.Command("cmd.exe", "/C", "ping -n 1 127.0.0.1 >nul")
 		} else {
-			c = exec.Command("/bin/true")
+			c = exec.Command("/bin/sh", "-c", "sleep 0.5")
 		}
 		return c
 	}
 
 	probe := mustNewNfqwsProbe(t, NfqwsProbeConfig{
 		Paths:      p,
-		ReadFile: func(string) ([]byte, error) { return []byte("32768\t60999\n"), nil },
+		ReadFile:   func(string) ([]byte, error) { return []byte("32768\t60999\n"), nil },
 		Config:     &cfg,
 		Runner:     runner,
 		StartDelay: 100 * time.Millisecond,
@@ -780,7 +781,7 @@ func TestNfqwsProbeStart_SuperSweepCheck(t *testing.T) {
 
 	probe := mustNewNfqwsProbe(t, NfqwsProbeConfig{
 		Paths:      p,
-		ReadFile: func(string) ([]byte, error) { return []byte("32768\t60999\n"), nil },
+		ReadFile:   func(string) ([]byte, error) { return []byte("32768\t60999\n"), nil },
 		Config:     &cfg,
 		Runner:     runner,
 		StartDelay: 100 * time.Millisecond,
@@ -856,7 +857,7 @@ func TestNfqwsProbeStop_ForceCleanup(t *testing.T) {
 
 	probe := mustNewNfqwsProbe(t, NfqwsProbeConfig{
 		Paths:      p,
-		ReadFile: func(string) ([]byte, error) { return []byte("32768\t60999\n"), nil },
+		ReadFile:   func(string) ([]byte, error) { return []byte("32768\t60999\n"), nil },
 		Config:     &cfg,
 		Runner:     runner,
 		StartDelay: 100 * time.Millisecond,
@@ -930,13 +931,13 @@ func TestNfqwsProbeStart_StopLocked_Noop(t *testing.T) {
 	}
 
 	probe := mustNewNfqwsProbe(t, NfqwsProbeConfig{
-		Paths:  p,
+		Paths:    p,
 		ReadFile: func(string) ([]byte, error) { return []byte("32768\t60999\n"), nil },
-		User:       "nobody",
-		UID:        65534,
-		GID:        65534,
-		Runner:     runner,
-		Config: &cfg,
+		User:     "nobody",
+		UID:      65534,
+		GID:      65534,
+		Runner:   runner,
+		Config:   &cfg,
 	})
 
 	// stopLocked() на пустом probe → nil.
@@ -988,7 +989,7 @@ func TestNfqwsProbeStart_CtxDone(t *testing.T) {
 
 	probe := mustNewNfqwsProbe(t, NfqwsProbeConfig{
 		Paths:      p,
-		ReadFile: func(string) ([]byte, error) { return []byte("32768\t60999\n"), nil },
+		ReadFile:   func(string) ([]byte, error) { return []byte("32768\t60999\n"), nil },
 		Config:     &cfg,
 		Runner:     runner,
 		StartDelay: 2 * time.Second, // Долгий delay.
@@ -1031,11 +1032,11 @@ func TestNfqwsProbeWriteProbeLua_AlreadyExists(t *testing.T) {
 	}
 
 	probe := mustNewNfqwsProbe(t, NfqwsProbeConfig{
-		Paths:  p,
+		Paths:    p,
 		ReadFile: func(string) ([]byte, error) { return []byte("32768\t60999\n"), nil },
-		Config: &cfg,
-		User:   "nobody",
-		UID:    65534,
+		Config:   &cfg,
+		User:     "nobody",
+		UID:      65534,
 	})
 
 	orchestraDir := filepath.Join(tmp, "orchestra")
@@ -1106,7 +1107,7 @@ func TestNfqwsProbeStart_Stop_RunnerCommands(t *testing.T) {
 
 	probe := mustNewNfqwsProbe(t, NfqwsProbeConfig{
 		Paths:      p,
-		ReadFile: func(string) ([]byte, error) { return []byte("32768\t60999\n"), nil },
+		ReadFile:   func(string) ([]byte, error) { return []byte("32768\t60999\n"), nil },
 		Config:     &cfg,
 		Runner:     runner,
 		StartDelay: 100 * time.Millisecond,
@@ -1243,7 +1244,7 @@ func TestNfqwsProbeStart_SuperSweepConfigFromGetter(t *testing.T) {
 
 	probe := mustNewNfqwsProbe(t, NfqwsProbeConfig{
 		Paths:      p,
-		ReadFile: func(string) ([]byte, error) { return []byte("32768\t60999\n"), nil },
+		ReadFile:   func(string) ([]byte, error) { return []byte("32768\t60999\n"), nil },
 		Config:     &cfg,
 		Runner:     runner,
 		StartDelay: 100 * time.Millisecond,
