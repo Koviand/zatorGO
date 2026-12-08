@@ -48,6 +48,8 @@ type NfqwsProbeConfig struct {
 	StartDelay time.Duration
 	// PortRangeFile подменяет /proc/.../ip_local_port_range (тесты).
 	PortRangeFile string
+	// ReadFile заменяет os.ReadFile для чтения диапазона портов (тесты).
+	ReadFile func(string) ([]byte, error)
 
 	// NewCmd подменяет создание процесса (тесты).
 	NewCmd func(ctx context.Context, name string, args []string) *exec.Cmd
@@ -168,8 +170,12 @@ func (p *NfqwsProbe) Start(ctx context.Context, profile int) error {
 	}
 
 	bin := p.cfg.Binary
-	if _, err := os.Stat(bin); err != nil {
-		return fmt.Errorf("%w: nfqws2: %v", ErrProbe, err)
+	// При заданном NewCmd бинарник может не существовать на диске (тесты,
+	// кросс-платформенный запуск) — проверка статична только для реального пути.
+	if p.cfg.NewCmd == nil {
+		if _, err := os.Stat(bin); err != nil {
+			return fmt.Errorf("%w: nfqws2: %v", ErrProbe, err)
+		}
 	}
 	// nfqws2 понимает @path только как содержимое для --lua-init=@file / --blob=,
 	// а не как список argv. Аргументы передаём напрямую (файл — для отладки).
@@ -219,6 +225,9 @@ func (p *NfqwsProbe) Start(ctx context.Context, profile int) error {
 	ssCfg.ProbeUID = p.cfg.UID
 	if p.cfg.PortRangeFile != "" {
 		ssCfg.PortRangeFile = p.cfg.PortRangeFile
+	}
+	if p.cfg.ReadFile != nil {
+		ssCfg.ReadFile = p.cfg.ReadFile
 	}
 	ss, err := firewall.NewSuperSweep(ssCfg, p.cfg.Runner)
 	if err != nil {
@@ -289,6 +298,9 @@ func (p *NfqwsProbe) stopLocked(_ context.Context) error {
 			ssCfg.ProbeUID = p.cfg.UID
 			if p.cfg.PortRangeFile != "" {
 				ssCfg.PortRangeFile = p.cfg.PortRangeFile
+			}
+			if p.cfg.ReadFile != nil {
+				ssCfg.ReadFile = p.cfg.ReadFile
 			}
 			if ss, err := firewall.NewSuperSweep(ssCfg, p.cfg.Runner); err == nil {
 				var last error

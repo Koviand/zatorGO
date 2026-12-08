@@ -194,6 +194,12 @@ var endpoints = map[string]endpoint{
 	"blob-upload":  (*Server).handleBlobUpload,
 	"login":        (*Server).handleLogin,
 	"logout":       (*Server).handleLogout,
+	// extras
+	"install":       (*Server).handleInstall,
+	"vps":           (*Server).handleVPS,
+	"config-raw":    (*Server).handleConfigRaw,
+	"nfqws2-errors": (*Server).handleNFQWS2Errors,
+	"update-apply":  (*Server).handleUpdateApply,
 }
 
 // Handler возвращает корневой http.Handler (авторизация + API + статика).

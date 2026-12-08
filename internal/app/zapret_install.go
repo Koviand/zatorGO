@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/AloofLibra/zator/internal/fsutil"
 	"github.com/AloofLibra/zator/internal/uiembed"
 	"github.com/AloofLibra/zator/internal/zapret"
 )
@@ -76,7 +77,7 @@ func (a *App) InstallZapret(ctx context.Context, opts InstallZapretOptions) (*za
 		return res, err
 	}
 	if data, err := uiembed.ConfigDefault(); err == nil {
-		_ = os.WriteFile(filepath.Join(a.Paths.ZapretRoot, "config.default"), data, 0o644)
+		_ = os.WriteFile(filepath.Join(a.Paths.ZapretRoot, "config.default"), fsutil.NormalizeEOL(data), 0o644)
 		if err := a.seedZapretConfig(data); err != nil {
 			return res, err
 		}
@@ -126,7 +127,7 @@ func (a *App) deployEntwareInit() error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(dst, data, 0o755); err != nil {
+	if err := os.WriteFile(dst, fsutil.NormalizeEOL(data), 0o755); err != nil {
 		return fmt.Errorf("Entware init: %w", err)
 	}
 	_ = a.deployNfqwsWatchdog()

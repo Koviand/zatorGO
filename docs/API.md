@@ -19,5 +19,10 @@
 | POST | `/api/blob-upload` | загрузка TLS/WG blob |
 | POST | `/api/login` | вход по паролю |
 | POST | `/api/logout` | выход (ротация session) |
+| GET/POST | `/api/install` | установка/обновление zapret2 |
+| GET/POST | `/api/vps` | VPS-панели (3x-ui/marzban/wg/3proxy) |
+| GET/POST | `/api/config-raw` | прямой доступ к zapret2/config |
+| GET | `/api/nfqws2-errors` | журнал ошибок nfqws2 |
+| POST | `/api/update-apply` | применение обновления |
 
 Типы ответов UI: `webui-src/src/api/types.ts`. Клиент: `webui-src/src/api/endpoints.ts`.

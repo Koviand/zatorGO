@@ -31,6 +31,11 @@
 | supersweep start/status/cancel | done (NoopProbe по умолчанию) |
 | update_check | done (`internal/deploy`) |
 | recommendations | done (`internal/telemetry`) |
+| install (CGI install.cgi) | done (`internal/webapi`) |
+| vps (CGI vps.cgi) | done (`internal/vps`) |
+| config-raw (settings config_raw) | done |
+| nfqws2-errors (журнал ошибок) | done |
+| update-apply | done |
 
 ## Стратегии / orchestra
 
@@ -58,7 +63,7 @@
 | Pre-update backup + post-update verify | done (`CreatePreUpdateBackup`, `VerifyAfterUpdate`) |
 | Config inter-process write-lock | done (`fsutil.WithDirLock` in `Config.SaveTo`) |
 | Transactional backup restore | done (snapshot undo in `RestoreFile`) |
-| VPS panels 3x-ui/marzban/wg/3proxy | out of scope для ядра; можно добавить later |
+| VPS panels 3x-ui/marzban/wg/3proxy | done (`internal/vps`, `/api/vps`) |
 | Интерактивное ANSI-меню | removed (breaking) |
 
 ## Данные / Lua (не на Go)

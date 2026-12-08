@@ -12,6 +12,7 @@ import (
 	"github.com/AloofLibra/zator"
 	"github.com/AloofLibra/zator/internal/config"
 	"github.com/AloofLibra/zator/internal/deploy"
+	"github.com/AloofLibra/zator/internal/fsutil"
 	"github.com/AloofLibra/zator/internal/uiembed"
 )
 
@@ -162,7 +163,7 @@ func (a *App) syncAssets() error {
 	}
 	if data, err := uiembed.ConfigDefault(); err == nil {
 		dst := filepath.Join(a.Paths.ConfigDir, "config.default")
-		if err := os.WriteFile(dst, data, 0o644); err != nil {
+		if err := os.WriteFile(dst, fsutil.NormalizeEOL(data), 0o644); err != nil {
 			return fmt.Errorf("запись config.default: %w", err)
 		}
 		if err := a.seedZapretConfig(data); err != nil {
@@ -197,7 +198,7 @@ func copyFSKeepExisting(src fs.FS, dst string) error {
 		if strings.HasSuffix(strings.ToLower(name), ".sh") {
 			mode = 0o755
 		}
-		return os.WriteFile(target, data, mode)
+		return os.WriteFile(target, fsutil.NormalizeEOL(data), mode)
 	})
 }
 
@@ -365,6 +366,6 @@ func copyFS(src fs.FS, dst string) error {
 		if strings.HasSuffix(strings.ToLower(name), ".sh") {
 			mode = 0o755
 		}
-		return os.WriteFile(target, data, mode)
+		return os.WriteFile(target, fsutil.NormalizeEOL(data), mode)
 	})
 }
