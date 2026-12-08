@@ -1,6 +1,6 @@
 module github.com/AloofLibra/zator
 
-go 1.24
+go 1.26
 
 require (
 	golang.org/x/crypto v0.28.0
