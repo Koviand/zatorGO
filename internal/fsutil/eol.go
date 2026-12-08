@@ -14,8 +14,7 @@ func NormalizeEOL(data []byte) []byte {
 	out := make([]byte, 0, len(data))
 	for i := 0; i < len(data); i++ {
 		if data[i] == '\r' && i+1 < len(data) && data[i+1] == '\n' {
-			i++ // пропустить \r, оставить \n
-			continue
+			continue // пропустить \r; \n будет добавлен на следующей итерации
 		}
 		out = append(out, data[i])
 	}

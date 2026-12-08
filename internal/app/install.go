@@ -166,7 +166,7 @@ func (a *App) syncAssets() error {
 		if err := os.WriteFile(dst, fsutil.NormalizeEOL(data), 0o644); err != nil {
 			return fmt.Errorf("запись config.default: %w", err)
 		}
-		if err := a.seedZapretConfig(data); err != nil {
+		if err := a.seedZapretConfig(fsutil.NormalizeEOL(data)); err != nil {
 			return err
 		}
 	}

@@ -78,7 +78,7 @@ func (a *App) InstallZapret(ctx context.Context, opts InstallZapretOptions) (*za
 	}
 	if data, err := uiembed.ConfigDefault(); err == nil {
 		_ = os.WriteFile(filepath.Join(a.Paths.ZapretRoot, "config.default"), fsutil.NormalizeEOL(data), 0o644)
-		if err := a.seedZapretConfig(data); err != nil {
+		if err := a.seedZapretConfig(fsutil.NormalizeEOL(data)); err != nil {
 			return res, err
 		}
 	}
