@@ -21,6 +21,8 @@ type BootstrapOptions struct {
 	SkipService bool
 	// StartWebUI ставит и запускает zator-webui (по умолчанию true).
 	StartWebUI *bool
+	// WebUIListenAll — init-скрипт Web UI использует -listen-all вместо -host 127.0.0.1.
+	WebUIListenAll bool
 }
 
 func (o BootstrapOptions) webUI() bool {
@@ -207,11 +209,12 @@ func (a *App) StartServices(ctx context.Context, opts BootstrapOptions) error {
 	}
 	fwHook, prepErr := a.PrepareZapretRuntime()
 	mgr, err := service.New(service.Config{
-		Paths:    a.Paths,
-		Platform: a.Platform,
-		FWHook:   fwHook,
-		ZatorBin: filepath.Join(a.Paths.BinDir, "zator"),
-		ArgsFile: filepath.Join(a.Paths.ZapretRoot, "nfqws2.args"),
+		Paths:           a.Paths,
+		Platform:        a.Platform,
+		FWHook:          fwHook,
+		ZatorBin:        filepath.Join(a.Paths.BinDir, "zator"),
+		ArgsFile:        filepath.Join(a.Paths.ZapretRoot, "nfqws2.args"),
+		WebUIListenAll:  opts.WebUIListenAll || a.Config.WebUIListenAll,
 	})
 	if err != nil {
 		return fmt.Errorf("службы: %w", err)

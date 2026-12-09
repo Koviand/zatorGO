@@ -194,12 +194,21 @@ ensure_deps() {
 }
 
 # elf_endian — EI_DATA из ELF-заголовка (01=LE, 02=BE). Пусто — не удалось.
+# BusyBox-совместимо: hexdump → od → dd+od.
 elf_endian() {
-  local f="${1:-/bin/sh}"
-  [[ -r "$f" ]] || f="/bin/busybox"
-  [[ -r "$f" ]] || return 0
-  # Байты 0..3: magic; байт 4: EI_CLASS; байт 5: EI_DATA (01=LE, 02=BE).
-  od -An -tx1 -j5 -N1 "$f" 2>/dev/null | tr -d ' \n'
+  f="${1:-/bin/sh}"
+  [ -r "$f" ] || f="/opt/bin/busybox"
+  [ -r "$f" ] || f="/bin/busybox"
+  [ -r "$f" ] || return 0
+  # Байт 5 ELF-заголовка: EI_DATA (01=LE, 02=BE).
+  # BusyBox od не поддерживает -An/-tx1/-j/-N — используем hexdump или dd.
+  if have_cmd hexdump; then
+    hexdump -s5 -n1 -x "$f" 2>/dev/null | awk '{print $2}' | head -1
+  elif have_cmd od; then
+    od -An -tx1 -j5 -N1 "$f" 2>/dev/null | tr -d ' \n'
+  elif have_cmd dd; then
+    dd if="$f" bs=1 skip=5 count=1 2>/dev/null | hexdump -x 2>/dev/null | awk '{print $2}' | head -1
+  fi
 }
 
 detect_arch() {
@@ -208,7 +217,7 @@ detect_arch() {
     x86_64|amd64) echo x86_64 ;;
     i386|i686|x86) echo x86 ;;
     aarch64|arm64) echo arm64 ;;
-    armv7*|armv6*|arm) echo arm ;;
+    armv7*|armv6*|armv5*|armv8*|arm) echo arm ;;
     mips64el|mips64le) echo mipsel64 ;;
     mips64)
       # uname часто врёт endian; EI_DATA бинарника надёжнее.
@@ -397,6 +406,15 @@ if [ -f "$ZATOR_ROOT/config/zator.json" ]; then
   port=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$ZATOR_ROOT/config/zator.json" 2>/dev/null | head -n1)
 fi
 port="${port:-17682}"
-echo "zator-launcher: Web UI → http://$(hostname -I 2>/dev/null | awk '{print $1}'):${port}/"
-echo "zator-launcher: (или http://<IP роутера>:${port}/)"
+router_ip=""
+if have_cmd ip; then
+  router_ip=$(ip route get 1.1.1.1 2>/dev/null | awk '/src/ {for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}' | head -1)
+elif have_cmd ifconfig; then
+  router_ip=$(ifconfig 2>/dev/null | awk '/inet addr:/ {sub(/.*inet addr:/,""); sub(/ .*/,""); if($1!="127.0.0.1") print $1; exit}')
+fi
+if [ -n "$router_ip" ]; then
+  echo "zator-launcher: Web UI → http://${router_ip}:${port}/"
+else
+  echo "zator-launcher: Web UI → http://<IP роутера>:${port}/"
+fi
 exit 0

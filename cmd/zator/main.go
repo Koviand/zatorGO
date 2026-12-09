@@ -164,6 +164,7 @@ func cmdInstall(args []string, stdout, stderr io.Writer) int {
 	case *noAuth:
 		a.DisableAuthExplicitly()
 		if *listenAll || strings.TrimSpace(*hostAck) == "" || strings.TrimSpace(*hostAck) == "0.0.0.0" {
+			a.Config.WebUIListenAll = true
 			fmt.Fprintln(stderr, "внимание: проверка доступа отключена (-no-auth); для bind-all укажите zator webui -listen-all")
 		} else {
 			fmt.Fprintf(stderr, "внимание: проверка доступа отключена (-no-auth); при запуске укажите -host %s\n", strings.TrimSpace(*hostAck))
@@ -205,9 +206,10 @@ func cmdInstall(args []string, stdout, stderr io.Writer) int {
 			zver = "latest"
 		}
 		res, err := a.InstallZapret(context.Background(), app.InstallZapretOptions{
-			SkipService: *skipService,
-			Version:     zver,
-			Log:         stdout,
+			SkipService:     *skipService,
+			Version:         zver,
+			WebUIListenAll:  a.Config.WebUIListenAll,
+			Log:             stdout,
 		})
 		if err != nil {
 			var soft *app.SoftServiceError
@@ -227,7 +229,9 @@ func cmdInstall(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "zapret2 %s (%s) → %s%s\n", res.Version, res.Source, res.Root, skip)
 		}
 	} else if !*skipService {
-		if err := a.StartServices(context.Background(), app.BootstrapOptions{}); err != nil {
+		if err := a.StartServices(context.Background(), app.BootstrapOptions{
+			WebUIListenAll: a.Config.WebUIListenAll,
+		}); err != nil {
 			var soft *app.SoftServiceError
 			if errors.As(err, &soft) {
 				fmt.Fprintf(stderr, "предупреждение служб: %v\n", soft)

@@ -33,6 +33,7 @@ type Config struct {
 	SessionToken string `json:"session_token,omitempty"` // cookie / Bearer после логина
 	Mirror       string `json:"mirror"`
 	ZapretSource string `json:"zapret_source"`
+	WebUIListenAll bool `json:"webui_listen_all,omitempty"` // слушать все интерфейсы (без auth)
 }
 
 // DefaultConfig возвращает конфигурацию по умолчанию.

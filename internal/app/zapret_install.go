@@ -21,6 +21,8 @@ type InstallZapretOptions struct {
 	IncludeLua  bool
 	SkipService bool
 	Timeout     time.Duration
+	// WebUIListenAll — init-скрипт Web UI использует -listen-all вместо -host 127.0.0.1.
+	WebUIListenAll bool
 	// Log — куда писать ход проверки зависимостей и IFACE (обычно stdout).
 	Log io.Writer
 }
@@ -123,7 +125,9 @@ func (a *App) InstallZapret(ctx context.Context, opts InstallZapretOptions) (*za
 	// Отдельный бюджет на службы: download мог съесть почти весь cctx.
 	sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
 	defer scancel()
-	if err := a.StartServices(sctx, BootstrapOptions{}); err != nil {
+	if err := a.StartServices(sctx, BootstrapOptions{
+		WebUIListenAll: opts.WebUIListenAll,
+	}); err != nil {
 		return res, err
 	}
 	return res, nil

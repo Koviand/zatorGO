@@ -158,6 +158,8 @@ type Config struct {
 	// FWHook — необязательный скрипт настройки межсетевого экрана
 	// (вызывается с аргументами start|stop|restart).
 	FWHook string
+	// WebUIListenAll — init-скрипт Web UI использует -listen-all вместо -host 127.0.0.1.
+	WebUIListenAll bool
 
 	// Root — префикс файловой системы для системных каталогов (/etc, /opt/etc,
 	// /jffs). Пусто — реальная корневая ФС. Нужен для тестов.
