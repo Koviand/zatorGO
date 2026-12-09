@@ -91,7 +91,14 @@ ensure_deps() {
   need_ipset=0
   need_ca=0
 
-  if ! have_cmd curl && ! have_cmd wget; then
+  # curl — основной. wget — fallback, но busybox wget без TLS не тянет https.
+  need_dl=0
+  if have_cmd curl; then
+    :
+  elif have_cmd wget; then
+    # Проверяем, умеет ли wget HTTPS (busybox wget — нет).
+    wget -q -O /dev/null https://github.com 2>/dev/null || need_dl=1
+  else
     need_dl=1
   fi
   if ! have_cmd openssl; then
@@ -181,8 +188,13 @@ ensure_deps() {
   fi
 
   # Повторная проверка критичного для самого launcher.
-  if ! have_cmd curl && ! have_cmd wget; then
-    die "после установки пакетов нет curl/wget"
+  if ! have_cmd curl; then
+    # wget может быть busybox без TLS — проверяем.
+    if have_cmd wget; then
+      wget -q -O /dev/null https://github.com 2>/dev/null || die "wget есть, но без TLS — нужен curl (поставьте: opkg install curl)"
+    else
+      die "после установки пакетов нет curl"
+    fi
   fi
   if ! have_cmd openssl; then
     die "после установки пакетов нет openssl (нужен для проверки SHA256SUMS.sig)"
