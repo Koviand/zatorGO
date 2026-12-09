@@ -152,11 +152,12 @@ func (a *App) EnsureZapretServiceHooks(fwHook string) error {
 		return nil
 	}
 	mgr, err := service.New(service.Config{
-		Paths:    a.Paths,
-		Platform: a.Platform,
-		FWHook:   fwHook,
-		ZatorBin: filepath.Join(a.Paths.BinDir, "zator"),
-		ArgsFile: filepath.Join(a.Paths.ZapretRoot, "nfqws2.args"),
+		Paths:     a.Paths,
+		Platform:  a.Platform,
+		FWHook:    fwHook,
+		ZatorBin:  filepath.Join(a.Paths.BinDir, "zator"),
+		ArgsFile:  filepath.Join(a.Paths.ZapretRoot, "nfqws2.args"),
+		WebUIAuth: a.Config.AuthRequired(),
 	})
 	if err != nil {
 		return err

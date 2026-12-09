@@ -182,7 +182,7 @@ func New(opts Options) (*Server, error) {
 		s.static = s.defaultStatic()
 	}
 	if s.svc == nil {
-		ctl, err := service.New(service.Config{Platform: opts.App.Platform, Paths: opts.App.Paths})
+		ctl, err := service.New(service.Config{Platform: opts.App.Platform, Paths: opts.App.Paths, WebUIAuth: opts.App.Config.AuthRequired()})
 		if err != nil {
 			s.svcErr = err
 		} else {

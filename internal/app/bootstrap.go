@@ -215,6 +215,7 @@ func (a *App) StartServices(ctx context.Context, opts BootstrapOptions) error {
 		ZatorBin:        filepath.Join(a.Paths.BinDir, "zator"),
 		ArgsFile:        filepath.Join(a.Paths.ZapretRoot, "nfqws2.args"),
 		WebUIListenAll:  opts.WebUIListenAll || a.Config.WebUIListenAll,
+		WebUIAuth:       a.Config.AuthRequired(),
 	})
 	if err != nil {
 		return fmt.Errorf("службы: %w", err)
@@ -307,10 +308,11 @@ func (a *App) StopAndUninstallServices() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	mgr, err := service.New(service.Config{
-		Paths:    a.Paths,
-		Platform: a.Platform,
-		ZatorBin: filepath.Join(a.Paths.BinDir, "zator"),
-		ArgsFile: filepath.Join(a.Paths.ZapretRoot, "nfqws2.args"),
+		Paths:           a.Paths,
+		Platform:        a.Platform,
+		ZatorBin:        filepath.Join(a.Paths.BinDir, "zator"),
+		ArgsFile:        filepath.Join(a.Paths.ZapretRoot, "nfqws2.args"),
+		WebUIAuth:       a.Config.AuthRequired(),
 	})
 	if err != nil {
 		return err

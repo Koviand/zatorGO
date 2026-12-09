@@ -160,6 +160,10 @@ type Config struct {
 	FWHook string
 	// WebUIListenAll — init-скрипт Web UI использует -listen-all вместо -host 127.0.0.1.
 	WebUIListenAll bool
+	// WebUIAuth — auth включён (пароль задан). При auth Web UI слушает все
+	// интерфейсы по умолчанию (cmdServe без -host → :port), так что -host
+	// 127.0.0.1 не нужен. При auth-off — дефолт -host 127.0.0.1 (безопасно).
+	WebUIAuth bool
 
 	// Root — префикс файловой системы для системных каталогов (/etc, /opt/etc,
 	// /jffs). Пусто — реальная корневая ФС. Нужен для тестов.

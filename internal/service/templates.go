@@ -304,6 +304,9 @@ func (m *manager) templateData(u Unit) TemplateData {
 		d.Description = "zator Web UI"
 		if m.cfg.WebUIListenAll {
 			d.Command = []string{slash(m.cfg.ZatorBin), "webui", "-listen-all"}
+		} else if m.cfg.WebUIAuth {
+			// auth задан — слушать все интерфейсы под паролем
+			d.Command = []string{slash(m.cfg.ZatorBin), "webui"}
 		} else {
 			d.Command = []string{slash(m.cfg.ZatorBin), "webui", "-host", "127.0.0.1"}
 		}

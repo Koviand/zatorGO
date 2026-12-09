@@ -354,10 +354,11 @@ func postUpdateRestartServices(a *app.App, stdout, stderr io.Writer) {
 		fmt.Fprintf(stderr, "предупреждение: prepare после update: %v\n", err)
 	}
 	mgr, err := service.New(service.Config{
-		Paths:    a.Paths,
-		Platform: a.Platform,
-		ZatorBin: filepath.Join(a.Paths.BinDir, "zator"),
-		ArgsFile: filepath.Join(a.Paths.ZapretRoot, "nfqws2.args"),
+		Paths:     a.Paths,
+		Platform:  a.Platform,
+		ZatorBin:  filepath.Join(a.Paths.BinDir, "zator"),
+		ArgsFile:  filepath.Join(a.Paths.ZapretRoot, "nfqws2.args"),
+		WebUIAuth: a.Config.AuthRequired(),
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "предупреждение: службы после update: %v\n", err)
