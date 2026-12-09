@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/AloofLibra/zator/internal/deploy"
+	"github.com/AloofLibra/zator/internal/fsutil"
 	"github.com/AloofLibra/zator/internal/uiembed"
 	"github.com/AloofLibra/zator/internal/zapret"
 )
@@ -146,7 +147,7 @@ func (a *App) deployEntwareInit() error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(dst, data, 0o755); err != nil {
+	if err := fsutil.WriteIfChanged(dst, fsutil.NormalizeEOL(data), 0o755); err != nil {
 		return fmt.Errorf("Entware init: %w", err)
 	}
 	_ = a.deployNfqwsWatchdog()
